@@ -946,7 +946,6 @@ components:
         scanned_chunks:
           type: integer
           minimum: 0
-          maximum: 8192
         query_omitted_runes:
           $ref: '#/components/schemas/DiagnosticCount'
         index_omitted_chunks:

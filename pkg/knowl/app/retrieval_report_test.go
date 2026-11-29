@@ -14,7 +14,7 @@ func TestRetrievalReportRejectsInvalidModesAndSecretReasons(t *testing.T) {
 		{Requested: knowl.RetrievalLexical, Effective: knowl.RetrievalHybrid},
 		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalDegraded},
 		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, Reason: knowl.RetrievalUnavailable},
-		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, ScannedChunks: 8193},
+		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, ScannedChunks: -1},
 		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, ModelSpace: "secret"},
 		{Requested: knowl.RetrievalLexical, Effective: knowl.RetrievalLexical, VectorCandidates: 1},
 		{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, LexicalCandidates: -1},
@@ -61,5 +61,17 @@ func TestRetrievalReportCannotDegradeInvalidCallerInput(t *testing.T) {
 		if _, err := EncodeRetrievalReport(report); err != nil {
 			t.Fatalf("classified failure rejected: %v", err)
 		}
+	}
+}
+
+func TestGrowingScopeRetrievalReport(t *testing.T) {
+	report := knowl.RetrievalReport{Requested: knowl.RetrievalHybrid, Effective: knowl.RetrievalHybrid, ScannedChunks: 26500}
+	encoded, err := EncodeRetrievalReport(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := DecodeRetrievalReport(encoded)
+	if err != nil || *got != report || PublicRetrievalStatus(got) == nil {
+		t.Fatalf("report=%#v err=%v", got, err)
 	}
 }

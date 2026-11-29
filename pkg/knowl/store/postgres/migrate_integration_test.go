@@ -26,7 +26,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		migrationAssertSteps(t, target, knowl.MigrationDown, false, nil)
 		nativeAssertCount(t, db, `SELECT count(*) FROM pg_class WHERE relname IN ('goose_db_version','goose_pgvector_db_version')`, 0)
 		result, err := Migrate(t.Context(), target, knowl.MigrationUp, false)
-		if err != nil || len(result.Steps) != 28 || result.Steps[18].Version != 19 {
+		if err != nil || len(result.Steps) != 30 || result.Steps[18].Version != 19 {
 			t.Fatalf("base Up result=%+v error=%v", result, err)
 		}
 		nativeAssertCount(t, db, `SELECT count(*) FROM pg_extension WHERE extname='vector'`, 0)
@@ -34,14 +34,16 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		migrationAssertSteps(t, target, knowl.MigrationUp, false, nil)
 		nativeExec(t, db, `CREATE SCHEMA "trusted vector"`)
 		nativeExec(t, db, `CREATE EXTENSION vector SCHEMA "trusted vector"`)
-		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
+		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}, {Stream: nativeMigrationStream, Version: 2}})
 		migrationAssertSteps(t, target, knowl.MigrationUp, true, nil)
+		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}})
 		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
-		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 28)
-		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 28}})
-		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 28}, {Stream: nativeMigrationStream, Version: 1}})
+		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 30)
+		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 30}})
+		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 30}, {Stream: nativeMigrationStream, Version: 1}, {Stream: nativeMigrationStream, Version: 2}})
+		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}})
 		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
-		for version := int64(28); version > 0; version-- {
+		for version := int64(30); version > 0; version-- {
 			migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: version}})
 		}
 		migrationAssertSteps(t, target, knowl.MigrationDown, true, nil)
@@ -53,7 +55,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		db := migrationTestDB(t, target)
 		result, err := Migrate(t.Context(), target, knowl.MigrationUp, true)
 		_ = migrationAssertFailure(t, err, knowl.MigrationStageValidation, nativeMigrationStream)
-		if len(result.Steps) != 28 {
+		if len(result.Steps) != 30 {
 			t.Fatalf("committed base steps=%+v", result)
 		}
 		nativeExec(t, db, `CREATE EXTENSION vector`)
@@ -71,18 +73,18 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		nativeAssertCount(t, db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=1`, 0)
 		nativeAssertCount(t, db, `SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_embedding_chunks'::regclass AND attname='vector' AND atttypid='bytea'::regtype`, 1)
 		nativeExec(t, db, `DROP TRIGGER reject_runner_version ON goose_pgvector_db_version`)
-		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
+		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}, {Stream: nativeMigrationStream, Version: 2}})
 		nativeExec(t, db, `CREATE FUNCTION reject_runner_down() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'private-detail' USING ERRCODE='P0001'; END $$`)
 		nativeExec(t, db, `CREATE TRIGGER reject_runner_down BEFORE DELETE ON goose_pgvector_db_version FOR EACH ROW EXECUTE FUNCTION reject_runner_down()`)
 		result, err = Migrate(t.Context(), target, knowl.MigrationDown, false)
 		failure = migrationAssertFailure(t, err, knowl.MigrationStageApply, nativeMigrationStream)
-		if failure.Version != 1 || failure.SQLState != migrationTriggerSQLState || len(result.Steps) != 0 {
+		if failure.Version != 2 || failure.SQLState != migrationTriggerSQLState || len(result.Steps) != 0 {
 			t.Fatalf("failed Down result=%+v metadata=%+v", result, failure)
 		}
 		nativeAssertCount(t, db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=1`, 1)
 		nativeAssertCount(t, db, `SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_embedding_chunks'::regclass AND attname='vector' AND atttypid='vector'::regtype`, 1)
 		nativeExec(t, db, `DROP TRIGGER reject_runner_down ON goose_pgvector_db_version`)
-		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
+		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}})
 	})
 	t.Run("released-histories-and-runtime-role", func(t *testing.T) {
 		target := nativeDatabase(t, dsn, "migration_released")
@@ -102,13 +104,13 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		}
 		runtimeURL.User = url.UserPassword("migration_runtime", "fixture-runtime")
 		migrationAssertSteps(t, runtimeURL.String(), knowl.MigrationUp, true, nil)
-		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
+		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}})
 		_, err = Migrate(t.Context(), runtimeURL.String(), knowl.MigrationUp, true)
 		failure := migrationAssertFailure(t, err, knowl.MigrationStageApply, nativeMigrationStream)
 		if failure.SQLState != "42501" {
 			t.Fatalf("pending DDL failure metadata=%+v", failure)
 		}
-		nativeAssertCount(t, store.db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=1`, 0)
+		nativeAssertCount(t, store.db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=2`, 0)
 		nativeExec(t, store.db, `REVOKE SELECT ON pg_catalog.pg_extension FROM PUBLIC`)
 		_, err = Migrate(t.Context(), runtimeURL.String(), knowl.MigrationUp, true)
 		failure = migrationAssertFailure(t, err, knowl.MigrationStageValidation, nativeMigrationStream)
@@ -123,7 +125,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		if _, err := Migrate(t.Context(), target, knowl.MigrationUp, false); err != nil {
 			t.Fatal(err)
 		}
-		for range 4 {
+		for range 6 {
 			if _, err := Migrate(t.Context(), target, knowl.MigrationDown, false); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +144,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 26)
 		nativeAssertCount(t, db, `SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_pages'::regclass AND attname='wiki_paths' AND NOT attisdropped`, 0)
 		nativeExec(t, db, `DROP TRIGGER reject_base_version ON goose_db_version`)
-		migrationAssertSteps(t, target, knowl.MigrationUp, false, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 27}, {Stream: baseMigrationStream, Version: 28}})
+		migrationAssertSteps(t, target, knowl.MigrationUp, false, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 27}, {Stream: baseMigrationStream, Version: 28}, {Stream: baseMigrationStream, Version: 29}, {Stream: baseMigrationStream, Version: 30}})
 	})
 	t.Run("reject-optional-history-even-when-disabled", func(t *testing.T) {
 		target := nativeDatabase(t, dsn, "migration_bad_optional")
@@ -154,8 +156,8 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		nativeExec(t, db, `INSERT INTO goose_pgvector_db_version(version_id,is_applied) VALUES(99,true)`)
 		_, err := Migrate(t.Context(), target, knowl.MigrationDown, false)
 		_ = migrationAssertFailure(t, err, knowl.MigrationStageHistory, nativeMigrationStream)
-		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 28)
-		nativeAssertCount(t, db, `SELECT count(*) FROM goose_pgvector_db_version`, 3)
+		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 30)
+		nativeAssertCount(t, db, `SELECT count(*) FROM goose_pgvector_db_version`, 4)
 		// Lexical-only Up does not make an unused native history mandatory.
 		migrationAssertSteps(t, target, knowl.MigrationUp, false, nil)
 		_, err = Migrate(t.Context(), target, knowl.MigrationUp, true)
@@ -222,7 +224,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 			}
 			steps[result.Steps[0]] = true
 		}
-		if !steps[knowl.MigrationStep{Stream: nativeMigrationStream, Version: 1}] || !steps[knowl.MigrationStep{Stream: baseMigrationStream, Version: 28}] {
+		if !steps[knowl.MigrationStep{Stream: nativeMigrationStream, Version: 1}] || !steps[knowl.MigrationStep{Stream: nativeMigrationStream, Version: 2}] {
 			t.Fatalf("steps=%+v", steps)
 		}
 		conn, err := db.Conn(t.Context())
@@ -250,7 +252,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		if err := locker.SessionUnlock(t.Context(), conn); err != nil {
 			t.Fatal(err)
 		}
-		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 28}, {Stream: nativeMigrationStream, Version: 1}})
+		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}, {Stream: nativeMigrationStream, Version: 2}})
 	})
 	t.Run("startup-and-standalone-share-lock", func(t *testing.T) {
 		target := nativeDatabase(t, dsn, "migration_startup_concurrent")
@@ -294,8 +296,8 @@ func TestPostgresMigrationOperation(t *testing.T) {
 				t.Fatalf("blocked operation lost cancellation: %v", err)
 			}
 		}
-		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 28)
-		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_pgvector_db_version`, 1)
+		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 30)
+		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_pgvector_db_version`, 2)
 		if err := locker.SessionUnlock(t.Context(), conn); err != nil {
 			t.Fatal(err)
 		}
@@ -325,14 +327,20 @@ func TestPostgresMigrationOperation(t *testing.T) {
 			}
 		}
 		result := <-results
-		if !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}}) {
+		if !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}}) {
 			t.Fatalf("concurrent Down=%+v", result)
 		}
-		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 28)
-		// Either serialized order is valid: startup before Down leaves bytea;
-		// startup after Down reapplies the native migration. Both must agree
-		// with the committed native history, never a mixed schema/history.
-		nativeAssertCount(t, db, `SELECT count(*) FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid WHERE a.attrelid='knowl_embedding_chunks'::regclass AND a.attname='vector' AND t.typname=CASE WHEN EXISTS(SELECT 1 FROM goose_pgvector_db_version WHERE version_id=1) THEN 'vector' ELSE 'bytea' END`, 1)
+		nativeAssertCount(t, db, `SELECT max(version_id) FROM goose_db_version`, 30)
+		// Concurrent startup may reapply migration 2 after Down. The chunk table
+		// and its native vector column must agree with the recorded version.
+		nativeAssertCount(t, db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=0 AND
+			(EXISTS(SELECT 1 FROM goose_pgvector_db_version WHERE version_id=2)) = (to_regclass('knowl_dense_chunks') IS NOT NULL)
+			AND (EXISTS(SELECT 1 FROM goose_pgvector_db_version WHERE version_id=2)) = (EXISTS(
+				SELECT 1 FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid
+				JOIN pg_depend d ON d.classid='pg_type'::regclass AND d.objid=t.oid AND d.refclassid='pg_extension'::regclass AND d.deptype='e'
+				JOIN pg_extension e ON e.oid=d.refobjid
+				WHERE a.attrelid=to_regclass('knowl_dense_chunks') AND a.attname='vector' AND a.attnotnull
+				AND a.atttypmod=-1 AND NOT a.attisdropped AND t.typname='vector' AND e.extname='vector'))`, 1)
 	})
 }
 

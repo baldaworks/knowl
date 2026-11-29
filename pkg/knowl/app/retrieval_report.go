@@ -66,7 +66,7 @@ func ValidateRetrievalReport(report knowl.RetrievalReport) error {
 			return ErrRetrievalReportInvalid
 		}
 	}
-	if report.LexicalCandidates > 100 || report.VectorCandidates > 100 || report.ScannedChunks < 0 || report.ScannedChunks > 8192 {
+	if report.LexicalCandidates > 100 || report.VectorCandidates > 100 || report.ScannedChunks < 0 {
 		return ErrRetrievalReportInvalid
 	}
 	for _, value := range []int{report.QueryOmittedRunes, report.IndexOmittedChunks, report.IndexOmittedRunes} {

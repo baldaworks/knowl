@@ -101,7 +101,11 @@ func TestMaintenanceGenerationIncludesEffectiveHybridChoices(t *testing.T) {
 		}
 	}
 	for _, change := range []func(*app.MaintenanceRetrievalPolicy){
-		func(p *app.MaintenanceRetrievalPolicy) { p.Preprocessing += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.VectorNormalization += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.Fusion += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.RankConstant++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MinimumCandidates++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MaximumCandidates++ }, func(p *app.MaintenanceRetrievalPolicy) { p.CandidateMultiplier++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MaxChunks++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MaxProjectionBytes++ }, func(p *app.MaintenanceRetrievalPolicy) { p.FailurePolicy = app.EmbeddingStrict },
+		func(p *app.MaintenanceRetrievalPolicy) { p.Preprocessing += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.VectorNormalization += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.Fusion += policyChangeSuffix }, func(p *app.MaintenanceRetrievalPolicy) { p.RankConstant++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MinimumCandidates++ }, func(p *app.MaintenanceRetrievalPolicy) { p.MaximumCandidates++ }, func(p *app.MaintenanceRetrievalPolicy) { p.CandidateMultiplier++ }, func(p *app.MaintenanceRetrievalPolicy) {
+			p.Projection = ""
+			p.MaxChunks = MaxChunks
+			p.MaxProjectionBytes = MaxProjectionBytes
+		}, func(p *app.MaintenanceRetrievalPolicy) { p.FailurePolicy = app.EmbeddingStrict },
 	} {
 		changed := base
 		copied := *base.Retrieval

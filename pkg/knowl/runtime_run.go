@@ -48,7 +48,11 @@ func (host *Host) Drain(ctx context.Context) (DrainResult, error) {
 	scheduler := host.scheduler
 	host.mu.Unlock()
 
-	return scheduler.Drain(ctx)
+	result, err := scheduler.Drain(ctx)
+	if err == nil {
+		err = host.dense.drain(ctx)
+	}
+	return result, err
 }
 
 // RunOnce performs one complete, bounded knowledge pipeline execution:
@@ -114,6 +118,11 @@ func (host *Host) RunOnce(ctx context.Context, options RunOnceOptions) (RunOnceR
 		}
 	}
 
+	if options.ReconcileHierarchy || !options.DrainOperations {
+		if err := host.dense.drain(ctx); err != nil {
+			combinedErrs = append(combinedErrs, err)
+		}
+	}
 	if len(combinedErrs) != 0 {
 		return result, errors.Join(combinedErrs...)
 	}

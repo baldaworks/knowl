@@ -49,7 +49,7 @@ func TestPostgresNativeValidation(t *testing.T) {
 	nativeExec(t, store.db, `CREATE EXTENSION vector SCHEMA "vector extension"`)
 	store = nativeOpen(t, dsn, nativeOptions())
 	snapshot := nativePublicationSnapshot()
-	if err := store.Rebuild(ctx, snapshot); err != nil {
+	if err := store.rebuildLegacy(ctx, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CheckProjection(ctx, snapshot); err != nil {
@@ -62,7 +62,7 @@ func TestPostgresNativeValidation(t *testing.T) {
 	t.Run("whole-scope-integrity", func(t *testing.T) { runNativeValidationCorruption(t, store) })
 	t.Run("scalar-admission", func(t *testing.T) { runNativeTrustScalars(t, store) })
 	t.Run("coverage-publication-boundary", func(t *testing.T) {
-		if err := store.Rebuild(t.Context(), snapshot); err != nil {
+		if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 			t.Fatal(err)
 		}
 		prior, err := store.previousProjection(t.Context(), snapshot.Scope)
@@ -88,7 +88,7 @@ func TestPostgresNativeValidation(t *testing.T) {
 	t.Run("trust-publication", func(t *testing.T) {
 		for _, field := range []string{"space", "dimensions"} {
 			t.Run(field, func(t *testing.T) {
-				if err := store.Rebuild(t.Context(), snapshot); err != nil {
+				if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 					t.Fatal(err)
 				}
 				prior, err := store.previousProjection(t.Context(), snapshot.Scope)
@@ -156,7 +156,7 @@ func runNativeTrustScalars(t *testing.T, store *Store) {
 
 func nativeValidationTx(t *testing.T, store *Store) *sql.Tx {
 	t.Helper()
-	if err := store.Rebuild(t.Context(), nativePublicationSnapshot()); err != nil {
+	if err := store.rebuildLegacy(t.Context(), nativePublicationSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := store.db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
@@ -386,7 +386,7 @@ func (r nativeObservedRows) Next(values []driver.Value) error {
 	err := r.Rows.Next(values)
 	if err == nil {
 		r.counts.rows++
-		if slices.Equal(r.Columns(), []string{nativeEvidenceDigestColumn, "title", nativeEvidenceTagsColumn, "description", "body", "format", "okf_metadata"}) {
+		if slices.Equal(r.Columns(), []string{nativeEvidenceDigestColumn, "title", nativeEvidenceTagsColumn, "description", "body", "format", "okf_metadata", "wiki_paths"}) {
 			r.counts.evidenceRows++
 		}
 		for i, column := range r.Columns() {
@@ -412,7 +412,7 @@ func (r nativeObservedRows) Next(values []driver.Value) error {
 	return err
 }
 func runNativeValidationTransfer(t *testing.T, store *Store, dsn string) {
-	if err := store.Rebuild(t.Context(), nativePublicationSnapshot()); err != nil {
+	if err := store.rebuildLegacy(t.Context(), nativePublicationSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	config, err := pgx.ParseConfig(dsn)
@@ -467,6 +467,8 @@ func runNativeValidationBytes(t *testing.T, store *Store) {
 		t.Fatal("fixture does not fit")
 	}
 	coverage += strings.Repeat(" ", padding)
+	// This fixture exercises the scalar boundary of the historical publication format.
+	nativeValidationExec(t, tx, `DELETE FROM knowl_dense_targets WHERE scope='publication'`)
 	nativeValidationExec(t, tx, `SET LOCAL session_replication_role='replica'`)
 	nativeValidationExec(t, tx, `UPDATE knowl_pages SET page_id=$1,digest=$2`, id, digest)
 	nativeValidationExec(t, tx, `UPDATE knowl_embedding_chunks SET page_id=$1,page_digest=$2,dimensions=$3,vector=$4`, id, digest, dimensions, nativeVectorText(vector))
@@ -485,7 +487,7 @@ func runNativeValidationHealth(t *testing.T, store *Store) {
 	snapshot := nativePublicationSnapshot()
 	snapshot.Pages[0].SourceRefs = []string{"selected"}
 	snapshot.Pages = append(snapshot.Pages, knowl.PageSnapshot{ID: "b", Path: "b.md", Digest: "b1", Title: "B", Body: "Unselected page", SourceRefs: []string{"unselected"}})
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	prior, err := store.previousProjection(t.Context(), snapshot.Scope)
@@ -521,7 +523,7 @@ func runNativeValidationPermission(t *testing.T, store *Store) {
 }
 
 func runNativeValidationDeadline(t *testing.T, store *Store) {
-	if err := store.Rebuild(t.Context(), nativePublicationSnapshot()); err != nil {
+	if err := store.rebuildLegacy(t.Context(), nativePublicationSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := store.db.BeginTx(t.Context(), nil)

@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -47,22 +48,15 @@ func TestPostgresNativePublication(t *testing.T) {
 		if err := store.Rebuild(ctx, snapshot); err != nil {
 			t.Fatal(err)
 		}
-		prior, err := store.previousProjection(ctx, snapshot.Scope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(prior.chunks) != 1 || !reflect.DeepEqual(prior.chunks[0].Vector, provider.vector) {
-			t.Fatalf("roundtrip chunks=%v", prior.chunks)
-		}
+		assertDesiredVector(t, store, snapshot.Scope, provider.vector)
 		if err := store.Project(ctx, knowl.ContentCommit{Snapshot: snapshot}); err != nil {
 			t.Fatal(err)
 		}
 		if provider.calls != 1 {
 			t.Fatalf("unchanged projection inferred %d times", provider.calls)
 		}
-		var format int
-		if err := store.db.QueryRowContext(ctx, `SELECT native_format FROM knowl_embedding_state WHERE scope=$1`, snapshot.Scope).Scan(&format); err != nil || format != 1 {
-			t.Fatalf("format=%d error=%v", format, err)
+		if ready, err := store.DenseTargetReady(ctx, snapshot.Scope); err != nil || !ready {
+			t.Fatalf("ready=%v err=%v", ready, err)
 		}
 	})
 	for _, operation := range []string{"rebuild", nativeProjectOperation} {
@@ -119,26 +113,34 @@ func TestPostgresNativePublication(t *testing.T) {
 				if replacement == "coverage" {
 					peerSnapshot.Pages = append(peerSnapshot.Pages, knowl.PageSnapshot{ID: "b", Path: "wiki/b.md", Digest: "b-1", Title: "B", Body: "# Beta\nSecond section"})
 				}
-				assertPostgresNativeLifecycleFailure(t, peer, snapshot.Scope, nativeQuery, knowl.RetrievalProjectionNotReady)
-				if err := peer.Rebuild(workerCtx, peerSnapshot); err != nil {
-					t.Fatal(err)
+				pendingReason := knowl.RetrievalProjectionNotReady
+				if replacement == "recreated" {
+					pendingReason = knowl.RetrievalProjectionDrift
 				}
-				assertPostgresNativeLifecycle(t, peer, peerSnapshot.Scope, nativeQuery, knowl.RetrievalHybrid, "")
-				close(release)
-				assertEmbeddingFailure(t, <-done, knowl.RetrievalProjectionDrift)
-				prior, err := peer.previousProjection(ctx, snapshot.Scope)
+				assertPostgresNativeLifecycleFailure(t, peer, snapshot.Scope, nativeQuery, pendingReason)
+				before, err := peer.DenseTargetGeneration(workerCtx, peerSnapshot.Scope)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(prior.chunks) != len(peerSnapshot.Pages) {
-					t.Fatalf("peer chunks=%d", len(prior.chunks))
-				}
-				for _, chunk := range prior.chunks {
-					if !reflect.DeepEqual(chunk.Vector, []float32{0, 1}) {
-						t.Fatalf("stale vector published: %v", chunk.Vector)
+				peerDone := make(chan error, 1)
+				go func() { peerDone <- peer.Rebuild(workerCtx, peerSnapshot) }()
+				for {
+					generation, err := peer.DenseTargetGeneration(workerCtx, peerSnapshot.Scope)
+					if err != nil {
+						t.Fatal(err)
 					}
+					if generation > before {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				close(release)
+				if err := <-peerDone; err != nil {
+					t.Fatal(err)
 				}
 				assertPostgresNativeLifecycle(t, peer, peerSnapshot.Scope, nativeQuery, knowl.RetrievalHybrid, "")
+				assertEmbeddingFailure(t, <-done, knowl.RetrievalProjectionDrift)
+				nativeAssertCount(t, peer.db, `SELECT count(*) FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision)`, len(peerSnapshot.Pages))
 			})
 		}
 	}
@@ -198,13 +200,14 @@ func runNativePublicationRuntimeRole(t *testing.T, dsn string) {
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	prior, err := store.previousProjection(t.Context(), snapshot.Scope)
+	n, err := store.DenseTargetGeneration(t.Context(), snapshot.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	nativeExec(t, owner.db, `REVOKE EXECUTE ON FUNCTION vector_dims(vector) FROM PUBLIC`)
-	assertEmbeddingFailure(t, store.publishEmbeddingsChecked(t.Context(), snapshot.Scope, *prior.state, prior.chunks, &prior.lexical), knowl.RetrievalUnavailable)
-	nativeAssertCount(t, owner.db, `SELECT count(*) FROM knowl_embedding_chunks`, 1)
+	_, err = store.PublishDenseTarget(t.Context(), snapshot.Scope, n)
+	assertEmbeddingFailure(t, err, knowl.RetrievalUnavailable)
+	nativeAssertCount(t, owner.db, `SELECT count(*) FROM knowl_dense_chunks`, 1)
 }
 
 func nativePublicationDatabase(t *testing.T, dsn, name string) string {
@@ -217,9 +220,8 @@ func nativePublicationDatabase(t *testing.T, dsn, name string) string {
 
 func runNativeMaintenanceValidation(t *testing.T, dsn string) {
 	for _, corruption := range []struct{ name, query string }{
-		{"hash", `UPDATE knowl_embedding_chunks SET content_hash=repeat('f',64)`},
-		{"vector", `UPDATE knowl_embedding_chunks SET vector='[0,0]'`},
-		{"legacy", `UPDATE knowl_embedding_state SET native_format=0`},
+		{"hash", `UPDATE knowl_dense_chunks SET content_hash=repeat('f',64)`},
+		{"vector", `UPDATE knowl_dense_chunks SET vector='[0,0]'`},
 	} {
 		t.Run(corruption.name, func(t *testing.T) {
 			databaseDSN := nativePublicationDatabase(t, dsn, "reuse_"+corruption.name)
@@ -232,16 +234,13 @@ func runNativeMaintenanceValidation(t *testing.T, dsn string) {
 				t.Fatal(err)
 			}
 			nativeExec(t, store.db, corruption.query)
-			if err := store.Project(t.Context(), knowl.ContentCommit{Snapshot: snapshot}); err != nil {
+			if err := store.Rebuild(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
 			}
 			if provider.calls != 2 {
 				t.Fatalf("corrupt/legacy projection reused: provider calls=%d", provider.calls)
 			}
-			prior, err := store.previousProjection(t.Context(), snapshot.Scope)
-			if err != nil || prior.state == nil || len(prior.chunks) != 1 {
-				t.Fatalf("rebuilt projection=%+v error=%v", prior, err)
-			}
+			assertDesiredVector(t, store, snapshot.Scope, provider.vector)
 		})
 	}
 	for _, dimensions := range []int{1, 2000, 2001, 4096} {
@@ -260,10 +259,7 @@ func runNativeMaintenanceValidation(t *testing.T, dsn string) {
 			if err := store.Rebuild(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
 			}
-			prior, err := store.previousProjection(t.Context(), snapshot.Scope)
-			if err != nil || len(prior.chunks) != 1 || !reflect.DeepEqual(prior.chunks[0].Vector, vector) {
-				t.Fatalf("dimension %d roundtrip error=%v", dimensions, err)
-			}
+			assertDesiredVector(t, store, snapshot.Scope, vector)
 		})
 	}
 }
@@ -273,7 +269,7 @@ func runNativePublicationAtomicity(t *testing.T, dsn string) {
 	store := nativeOpen(t, databaseDSN, nativeOptions())
 	peer := nativeOpen(t, databaseDSN, nativeOptions())
 	snapshot := nativePublicationSnapshot()
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	prior, err := store.previousProjection(t.Context(), snapshot.Scope)
@@ -347,15 +343,14 @@ func runNativePublicationSchemaChecks(t *testing.T, dsn string) {
 			if err := store.Rebuild(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
 			}
-			prior, err := store.previousProjection(t.Context(), snapshot.Scope)
+			generation, err := store.DenseTargetGeneration(t.Context(), snapshot.Scope)
 			if err != nil {
 				t.Fatal(err)
 			}
 			nativeExec(t, store.db, corruption.query)
-			assertEmbeddingFailure(t, store.publishEmbeddingsChecked(t.Context(), snapshot.Scope, *prior.state, prior.chunks, &prior.lexical), knowl.RetrievalUnavailable)
-			_, err = store.previousProjection(t.Context(), snapshot.Scope)
+			_, err = store.PublishDenseTarget(t.Context(), snapshot.Scope, generation)
 			assertEmbeddingFailure(t, err, knowl.RetrievalUnavailable)
-			nativeAssertCount(t, store.db, `SELECT count(*) FROM knowl_embedding_chunks`, 1)
+			nativeAssertCount(t, store.db, `SELECT count(*) FROM knowl_dense_chunks`, 1)
 			nativeAssertOpenFailure(t, databaseDSN, corruption.stage, nativeOptions())
 			if corruption.name == "history" {
 				nativeAssertCount(t, store.db, `SELECT count(*) FROM goose_pgvector_db_version`, 0)
@@ -391,3 +386,13 @@ func nativePublicationSnapshot() knowl.WorkspaceSnapshot {
 }
 
 var _ app.EmbeddingProvider = (*nativePublicationProvider)(nil)
+
+func assertDesiredVector(t *testing.T, store *Store, scope knowl.ScopeRef, want []float32) {
+	t.Helper()
+	var encoded string
+	err := store.db.QueryRowContext(t.Context(), `SELECT vector::text FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision) WHERE scope=$1`, scope).Scan(&encoded)
+	var got []float32
+	if err != nil || json.Unmarshal([]byte(encoded), &got) != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("vector=%v want=%v err=%v", got, want, err)
+	}
+}

@@ -24,7 +24,7 @@ const (
 // Driver-returned columns/values classify readiness, candidate and evidence
 // transfer; these assertions never inspect generated SQL source text.
 func TestSQLiteNativePublicBounds(t *testing.T) {
-	store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: boundsPageID, Path: "wiki/bounded-page.md", Digest: boundsPageID, Body: "Original bounded evidence"}})
+	store, snapshot := nativeLegacySearchFixture(t, []knowl.PageSnapshot{{ID: boundsPageID, Path: "wiki/bounded-page.md", Digest: boundsPageID, Body: "Original bounded evidence"}})
 	transfer := &validationTransfers{}
 	observed := sql.OpenDB(validationConnector{driver: store.db.Driver(), path: store.path, transfer: transfer})
 	original := store.db
@@ -114,7 +114,7 @@ func TestSQLiteNativePublicLogicalBytes(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	snapshot := knowl.WorkspaceSnapshot{Scope: "public-byte-bound", SchemaDigest: testSchemaDigest, Pages: []knowl.PageSnapshot{{ID: boundsBytePage, Path: "wiki/byte-page.md", Digest: boundsBytePage, Body: "Original byte bound evidence"}}}
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	const count = 4000
@@ -151,7 +151,7 @@ func TestSQLiteNativePublicWaitCancellationAndInvalidDimensions(t *testing.T) {
 		_, err := Open(t.Context(), t.TempDir()+fmt.Sprintf("/invalid-%d.sqlite", dimensions), app.EmbeddingOptions{Provider: fixedEmbeddingProvider{}, Space: app.EmbeddingSpace{Model: "bounds-invalid", Revision: "1", Dimensions: dimensions}})
 		assertEmbeddingFailure(t, err, knowl.RetrievalInvalidConfiguration)
 	}
-	store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: "wait-page", Path: "wiki/wait-page.md", Digest: "wait-page", Body: "Wait evidence"}})
+	store, snapshot := nativeLegacySearchFixture(t, []knowl.PageSnapshot{{ID: "wait-page", Path: "wiki/wait-page.md", Digest: "wait-page", Body: "Wait evidence"}})
 	tx, err := store.db.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/dense"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/hybrid"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
@@ -104,6 +105,9 @@ func readSQLiteProjectionStatistics(ctx context.Context, tx *sql.Tx, engine *hyb
 	}
 	if result.Projection.LexicalStatus != knowl.ProjectionStatisticsReady {
 		result.Projection.EmbeddingStatus = knowl.ProjectionStatisticsUnavailable
+		return
+	}
+	if dense.ReadStatistics(ctx, tx, engine, scope, &result.Projection) {
 		return
 	}
 	var state hybrid.ProjectionState

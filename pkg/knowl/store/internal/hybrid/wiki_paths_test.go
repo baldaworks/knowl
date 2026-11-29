@@ -35,10 +35,9 @@ func TestWikiPathsAreEmbeddingContextNotEvidence(t *testing.T) {
 		t.Fatalf("path ordering changed input: %#v %v", again, err)
 	}
 	fields.WikiPaths = []string{strings.Repeat("x", ChunkRunes)}
-	_, err = PreparePageFields(t.Context(), fields, space)
-	var classified *app.EmbeddingError
-	if !errors.As(err, &classified) || classified.Code != knowl.RetrievalInputLimit {
-		t.Fatalf("oversized prefix error=%v", err)
+	bounded, err := PreparePageFields(t.Context(), fields, space)
+	if err != nil || len(bounded.Inputs) != 1 || !strings.Contains(bounded.Inputs[0], "Manual") || !strings.Contains(bounded.Inputs[0], "Detail") || !strings.HasSuffix(bounded.Inputs[0], "Original body.") {
+		t.Fatalf("bounded context: %#v, %v", bounded, err)
 	}
 }
 

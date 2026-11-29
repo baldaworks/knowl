@@ -26,6 +26,10 @@ type operationalStore struct {
 }
 
 func openStore(ctx context.Context, config Config) (operationalStore, error) {
+	return openStoreWithWake(ctx, config, nil, nil)
+}
+
+func openStoreWithWake(ctx context.Context, config Config, wake, retry func(domain.ScopeRef)) (operationalStore, error) {
 	embedding, err := embeddingStoreOptions(config.Embeddings)
 	if err != nil {
 		return operationalStore{}, err
@@ -36,6 +40,8 @@ func openStore(ctx context.Context, config Config) (operationalStore, error) {
 	}
 	for i := range embedding {
 		embedding[i].RebuildTimeout = timeouts.ProjectionRebuild
+		embedding[i].WakeProjection = wake
+		embedding[i].RetryProjection = retry
 	}
 	switch config.StoreDriver {
 	case StoreSQLite:
@@ -88,18 +94,7 @@ func ensureProjection(ctx context.Context, index app.SearchIndex, checker projec
 		return fmt.Errorf("operational store does not expose projection readiness")
 	}
 	if err := checker.CheckProjection(ctx, snapshot); err == nil {
-		degraded := false
-		if status, ok := index.(interface {
-			ProjectionDegraded(ctx context.Context, scope domain.ScopeRef) (bool, error)
-		}); ok {
-			degraded, err = status.ProjectionDegraded(ctx, snapshot.Scope)
-			if err != nil {
-				return fmt.Errorf("read projection degradation: %w", err)
-			}
-		}
-		if !degraded {
-			return nil
-		}
+		return nil
 	}
 	if err := index.Rebuild(ctx, snapshot); err != nil {
 		return fmt.Errorf("rebuild search projection: %w", err)

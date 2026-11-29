@@ -162,13 +162,13 @@ func TestSourceSyncKeepsStructuredProjectionCurrentWithoutReembedding(t *testing
 	if err := store.Rebuild(ctx, edited); err != nil {
 		t.Fatal(err)
 	}
-	if got := provider.calls - beforeRepair; got != 3 {
-		t.Fatalf("explicit Rebuild embedded %d inputs, want 3", got)
+	if got := provider.calls - beforeRepair; got != 0 {
+		t.Fatalf("explicit Rebuild re-embedded %d verified inputs", got)
 	}
 	if err := store.Project(ctx, knowl.ContentCommit{Snapshot: edited}); err != nil {
 		t.Fatal(err)
 	}
-	if provider.calls != beforeRepair+3 {
-		t.Fatalf("unchanged Project after Rebuild embedded %d inputs", provider.calls-beforeRepair-3)
+	if provider.calls != beforeRepair {
+		t.Fatalf("unchanged Project after Rebuild embedded %d inputs", provider.calls-beforeRepair)
 	}
 }

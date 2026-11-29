@@ -100,7 +100,7 @@ func TestSQLiteNativeMigration(t *testing.T) {
 			if _, err := provider.Up(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			assertNativeMigrationState(t, provider, store.db, 29, 0, 0, 1)
+			assertNativeMigrationState(t, provider, store.db, 30, 0, 0, 1)
 			if !reflect.DeepEqual(before, nativeAuthoritativeRows(t, store.db)) {
 				t.Fatal("Up changed authoritative rows")
 			}
@@ -136,7 +136,7 @@ func TestSQLiteNativeMigration(t *testing.T) {
 			if _, err := provider.Up(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			assertNativeMigrationState(t, provider, store.db, 29, 0, 0, 1)
+			assertNativeMigrationState(t, provider, store.db, 30, 0, 0, 1)
 		})
 	}
 }
@@ -255,7 +255,7 @@ func TestSQLiteLegacyFormatFailurePolicy(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = store.Close() })
 			snapshot := genericSQLiteSnapshot()
-			if err := store.Rebuild(t.Context(), snapshot); err != nil {
+			if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_state SET native_format=0 WHERE scope=?`, snapshot.Scope); err != nil {

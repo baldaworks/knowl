@@ -9,7 +9,7 @@ import (
 
 // EncodeVector persists finite nonzero normalized float32 with fixed byte order.
 func EncodeVector(vector []float32, dimensions int) ([]byte, error) {
-	if err := validateVector(vector, dimensions); err != nil {
+	if err := ValidateVector(vector, dimensions); err != nil {
 		return nil, err
 	}
 	encoded := make([]byte, dimensions*4)
@@ -28,12 +28,13 @@ func DecodeVector(encoded []byte, dimensions int) ([]float32, error) {
 	for i := range vector {
 		vector[i] = math.Float32frombits(binary.LittleEndian.Uint32(encoded[i*4:]))
 	}
-	if err := validateVector(vector, dimensions); err != nil {
+	if err := ValidateVector(vector, dimensions); err != nil {
 		return nil, err
 	}
 	return vector, nil
 }
-func validateVector(vector []float32, dimensions int) error {
+// ValidateVector checks a model response or previously stored vector before use.
+func ValidateVector(vector []float32, dimensions int) error {
 	if dimensions < 1 || dimensions > 4096 || len(vector) != dimensions {
 		return failure(knowl.RetrievalDimensionMismatch)
 	}

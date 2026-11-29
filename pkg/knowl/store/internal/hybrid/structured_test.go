@@ -127,3 +127,58 @@ func TestStructuredIndentedCodePreservesSourceIndentation(t *testing.T) {
 		t.Fatalf("evidence=%q, %v", excerpt, err)
 	}
 }
+
+func TestLongOKFContextRetainsLateEvidence(t *testing.T) {
+	const rare = "яшмовая печать"
+	fields := SemanticFields{
+		Title: "Музей", WikiPaths: []string{strings.Repeat("я", 391)},
+		Format: "okf/0.2", OKF: &okf.Metadata{Type: "topic", Description: strings.Repeat("Ю", 750)},
+		Body: "# Коллекция\n" + strings.Repeat("界", 900) + rare,
+	}
+	space := app.EmbeddingSpace{PassagePrefix: "passage: "}
+	var count int
+	var restored strings.Builder
+	err := EmitPageFields(t.Context(), fields, space, func(input string, span TextWindow) error {
+		count++
+		if utf8.RuneCountInString(input) > ChunkRunes || !strings.Contains(input, fields.Title) || !strings.Contains(input, "Коллекция") {
+			t.Fatalf("input %d has invalid context or length: %q", count, input)
+		}
+		restored.WriteString(fields.Body[span.Start:span.End])
+		if strings.Contains(input, rare) {
+			hash := sha256.Sum256([]byte(input))
+			got, err := OriginalEvidence(t.Context(), fields, space, Chunk{Ordinal: count - 1, ContentHash: hex.EncodeToString(hash[:])}, 800)
+			if err != nil || !strings.Contains(got, rare) {
+				t.Fatalf("late evidence %q %v", got, err)
+			}
+		}
+		return nil
+	})
+	if err != nil || count < 2 || restored.String() != strings.TrimPrefix(fields.Body, "# Коллекция\n") {
+		t.Fatalf("count=%d, err=%v", count, err)
+	}
+	fields.Body = ""
+	only, err := PreparePageFields(t.Context(), fields, space)
+	if err != nil || len(only.Inputs) != 1 || utf8.RuneCountInString(only.Inputs[0]) > ChunkRunes {
+		t.Fatalf("metadata: %#v, %v", only, err)
+	}
+}
+
+func TestLongPrefixMetadataAndOriginalPassage(t *testing.T) {
+	space := app.EmbeddingSpace{PassagePrefix: strings.Repeat("m", 128)}
+	fields := SemanticFields{Title: "Archive"}
+	got, err := PreparePageFields(t.Context(), fields, space)
+	if err != nil || len(got.Inputs) != 1 || !strings.Contains(got.Inputs[0], fields.Title) {
+		t.Fatalf("metadata=%#v, err=%v", got, err)
+	}
+	const fact = "Rare answer from original text."
+	fields.Body = "# " + strings.Repeat("Ж", 900) + "\n" + fact
+	got, err = PreparePageFields(t.Context(), fields, space)
+	if err != nil || len(got.Inputs) != 1 {
+		t.Fatalf("prepare: %#v %v", got, err)
+	}
+	hash := sha256.Sum256([]byte(got.Inputs[0]))
+	evidence, err := OriginalEvidence(t.Context(), fields, space, Chunk{ContentHash: hex.EncodeToString(hash[:])}, 800)
+	if err != nil || !strings.Contains(evidence, fact) {
+		t.Fatalf("evidence=%q err=%v", evidence, err)
+	}
+}

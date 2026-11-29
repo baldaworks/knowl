@@ -38,6 +38,10 @@ func (p *nativeWindowProvider) Embed(_ context.Context, inputs []string) ([][]fl
 }
 
 func nativeSearchFixture(t *testing.T, pages []knowl.PageSnapshot) (*Store, knowl.WorkspaceSnapshot) {
+	return nativeSearchFixtureForFormat(t, pages, false)
+}
+
+func nativeSearchFixtureForFormat(t *testing.T, pages []knowl.PageSnapshot, legacy bool) (*Store, knowl.WorkspaceSnapshot) {
 	t.Helper()
 	store, err := Open(t.Context(), t.TempDir()+"/native-search.sqlite", app.EmbeddingOptions{
 		Provider: fixedEmbeddingProvider{}, FailurePolicy: app.EmbeddingStrict,
@@ -48,7 +52,11 @@ func nativeSearchFixture(t *testing.T, pages []knowl.PageSnapshot) (*Store, know
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	snapshot := knowl.WorkspaceSnapshot{Scope: "native-search", SchemaDigest: testSchemaDigest, Pages: pages}
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	build := store.Rebuild
+	if legacy {
+		build = store.rebuildLegacy
+	}
+	if err := build(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	return store, snapshot
@@ -60,7 +68,7 @@ func setNativeSearchVector(t *testing.T, store *Store, scope knowl.ScopeRef, id 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET vector=? WHERE scope=? AND page_id=?`, encoded, scope, id); err != nil {
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET vector=? WHERE scope=? AND page_id=?`, encoded, scope, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -115,7 +123,7 @@ func TestSQLiteNativeSearchAggregatesPagesBeforeLimit(t *testing.T) {
 				setNativeSearchVector(t, store, snapshot.Scope, page.ID, []float32{.6, .8})
 			}
 			var count int
-			if err := store.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM knowl_embedding_chunks WHERE scope=?`, snapshot.Scope).Scan(&count); err != nil {
+			if err := store.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM knowl_dense_chunks WHERE scope=?`, snapshot.Scope).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
 			transfer := &validationTransfers{}
@@ -212,7 +220,7 @@ func TestSQLiteNativeSearchSourceEligibility(t *testing.T) {
 	if err := store.Rebuild(t.Context(), foreign); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET vector=zeroblob(8) WHERE scope=?`, foreign.Scope); err != nil {
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET vector=zeroblob(8) WHERE scope=?`, foreign.Scope); err != nil {
 		t.Fatal(err)
 	}
 	refs, report, err := store.SearchWithReport(t.Context(), snapshot.Scope, nativeQueryNeedle, knowl.ReadLimits{Pages: 2}, []knowl.SourceID{nativeSelected})
@@ -235,8 +243,8 @@ func TestSQLiteNativeSearchScalarAdmissionPolicies(t *testing.T) {
 			name, sql string
 			arg       any
 		}{
-			{"snapshot", `UPDATE knowl_embedding_state SET snapshot_digest=? WHERE scope=?`, strings.Repeat("f", 64)},
-			{"old native format", `UPDATE knowl_embedding_state SET native_format=? WHERE scope=?`, 0},
+			{"snapshot", `UPDATE knowl_dense_targets SET snapshot_digest=? WHERE scope=?`, strings.Repeat("f", 64)},
+			{"pending generation", `UPDATE knowl_dense_targets SET ready=?,ready_chunks=0 WHERE scope=?`, 0},
 		} {
 			t.Run(string(policy)+"/"+tc.name, func(t *testing.T) {
 				store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{
@@ -252,7 +260,7 @@ func TestSQLiteNativeSearchScalarAdmissionPolicies(t *testing.T) {
 					t.Fatal(err)
 				}
 				want := knowl.RetrievalProjectionDrift
-				if tc.name == "old native format" {
+				if tc.name == "pending generation" {
 					want = knowl.RetrievalProjectionNotReady
 				}
 				refs, report, err := store.SearchWithReport(t.Context(), snapshot.Scope, "lexicalneedle", knowl.ReadLimits{Pages: 1}, nil)
@@ -284,20 +292,21 @@ func TestSQLiteNativeSearchScalarAdmissionPolicies(t *testing.T) {
 	}
 }
 
-// A lexical hit keeps the lexical snippet even when dense evidence would fail.
-func TestSQLiteNativeSearchPrefersLexicalSnippet(t *testing.T) {
+// Strict retrieval authenticates the winning passage even on a lexical hit.
+func TestSQLiteDualChannelEvidenceRejectsInvalidHash(t *testing.T) {
 	store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: "a", Path: projectPathA, Digest: "a", Body: "Original lexicalneedle evidence"}})
 	limits := knowl.ReadLimits{Pages: 1, Characters: 100}
 	lexical, err := store.search(t.Context(), snapshot.Scope, "lexicalneedle", limits, nil)
 	if err != nil || len(lexical) != 1 {
 		t.Fatalf("lexical fixture=%v err=%v", lexical, err)
 	}
-	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET content_hash=? WHERE scope=?`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET content_hash=? WHERE scope=?`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
 		t.Fatal(err)
 	}
 	refs, report, err := store.SearchWithReport(t.Context(), snapshot.Scope, "lexicalneedle", limits, nil)
-	if err != nil || len(refs) != 1 || refs[0].Snippet != lexical[0].Snippet || report.Effective != knowl.RetrievalHybrid || report.LexicalCandidates != 1 || report.VectorCandidates != 1 {
-		t.Fatalf("lexical preference refs=%v report=%+v err=%v", refs, report, err)
+	assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
+	if len(refs) != 0 || report.Effective != knowl.RetrievalFailed || report.Reason != knowl.RetrievalProjectionDrift || report.LexicalCandidates != 1 || report.VectorCandidates != 1 {
+		t.Fatalf("unauthenticated dual-channel result: refs=%v report=%+v", refs, report)
 	}
 }
 
@@ -313,7 +322,7 @@ func TestSQLiteNativeScoresRejectInvalidNonwinningChunk(t *testing.T) {
 			})
 			encoded := make([]byte, 8)
 			binary.LittleEndian.PutUint32(encoded, math.Float32bits(value))
-			result, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET vector=? WHERE scope=? AND page_id=? AND ordinal=?`, encoded, snapshot.Scope, "z", 1)
+			result, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET vector=? WHERE scope=? AND page_id=? AND ordinal=?`, encoded, snapshot.Scope, "z", 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -325,7 +334,7 @@ func TestSQLiteNativeScoresRejectInvalidNonwinningChunk(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback() }()
-			matches, err := rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1)
+			matches, err := rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1, true)
 			assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
 			if len(matches) != 0 {
 				t.Fatalf("invalid native score returned matches=%v", matches)

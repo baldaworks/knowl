@@ -87,8 +87,8 @@ version protocol. The historical Go migration 19 remains registered by Knowl.
 
 | Stream | Sources | Standard history | Current native transition |
 |---|---|---|---|
-| Base, always considered on Open | `pkg/knowl/store/postgres/migrations` plus historical Go migration 19 | `goose_db_version` | SQL migration 26 adds `native_format` and invalidates derived dense state; remains extension-free |
-| Optional, only for enabled dense with verified pgvector | `pkg/knowl/store/postgres/pgvector_migrations` | `goose_pgvector_db_version` | SQL migration 1 replaces derived BYTEA vectors with extension-owned unbounded `vector` and a dimension constraint |
+| Base, always considered on Open | `pkg/knowl/store/postgres/migrations` plus historical Go migration 19 | `goose_db_version` | Migration 26 adds `native_format`. Migration 30 adds dense targets, membership and revision progress. Both are extension-free |
+| Optional, only for enabled dense with verified pgvector | `pkg/knowl/store/postgres/pgvector_migrations` | `goose_pgvector_db_version` | Migration 1 converts legacy published chunks to native vectors. Migration 2 stores revision chunks using the extension-owned `vector` type and a dimension constraint |
 
 Knowl preserves these two released histories internally. Up runs base before
 optional; optional Up is required when embeddings are enabled. Lexical-only

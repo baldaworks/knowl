@@ -46,7 +46,7 @@ func assertSQLiteLifecycleRetrieval(t *testing.T, store *Store, scope knowl.Scop
 // This composes populated migration rollback, invalidation and a real rebuild
 // with both query APIs; helper-only schema admission is insufficient.
 func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
-	store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: "legacy-page", Path: "wiki/legacy-page.md", Digest: "legacy-page", Body: "Retained lifecycle evidence"}})
+	store, snapshot := nativeLegacySearchFixture(t, []knowl.PageSnapshot{{ID: "legacy-page", Path: "wiki/legacy-page.md", Digest: "legacy-page", Body: "Retained lifecycle evidence"}})
 	state, chunks, _, err := store.previousProjection(t.Context(), snapshot)
 	if err != nil || state == nil {
 		t.Fatalf("prior=%v err=%v", state, err)
@@ -85,7 +85,7 @@ func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
 	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	assertNativeMigrationState(t, provider, store.db, 29, 0, 0, 1)
+	assertNativeMigrationState(t, provider, store.db, 30, 0, 0, 1)
 	if !reflect.DeepEqual(before, nativeAuthoritativeRows(t, store.db)) {
 		t.Fatal("migration changed authoritative page/raw/source/operation rows")
 	}
@@ -102,7 +102,7 @@ func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
 // An insertion failure after readiness was written must roll back readiness
 // and all chunks, so readers still retrieve the previous complete generation.
 func TestSQLiteNativeLifecycleInterruptedPublication(t *testing.T) {
-	store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: "publication-page", Path: "wiki/publication-page.md", Digest: "publication-page", Body: "Retained lifecycle evidence"}})
+	store, snapshot := nativeLegacySearchFixture(t, []knowl.PageSnapshot{{ID: "publication-page", Path: "wiki/publication-page.md", Digest: "publication-page", Body: "Retained lifecycle evidence"}})
 	state, chunks, _, err := store.previousProjection(t.Context(), snapshot)
 	if err != nil || state == nil {
 		t.Fatalf("prior=%v err=%v", state, err)
@@ -166,24 +166,19 @@ func TestSQLiteNativeLifecycleReuseFailureAndCorruption(t *testing.T) {
 	if p.calls != 0 {
 		t.Fatalf("authenticated reuse inferred %d times", p.calls)
 	}
-	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET content_hash=? WHERE scope=? AND page_id='excluded-page'`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET content_hash=? WHERE scope=? AND page_id='excluded-page'`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Project(t.Context(), knowl.ContentCommit{Snapshot: snapshot}); err != nil {
+	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if p.calls != len(snapshot.Pages) {
+	if p.calls != 1 {
 		t.Fatalf("unauthenticated prior reused; inference calls=%d", p.calls)
 	}
 	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalHybrid, "")
-	// Reject malformed application publication before ready state can change.
-	state, chunks, _, err := store.previousProjection(t.Context(), snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	chunks[0].Vector = []float32{0, 0}
-	assertEmbeddingFailure(t, store.publishEmbeddings(t.Context(), snapshot.Scope, *state, chunks), knowl.RetrievalProjectionDrift)
-	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalHybrid, "")
+	// A new revision requires inference from the unavailable provider.
+	snapshot.Pages[0].Body += " changed input"
+	snapshot.Pages[0].Digest += "2"
 	store.embedding.FailurePolicy = app.EmbeddingFallbackLexical
 	p.fail = true
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
@@ -193,6 +188,7 @@ func TestSQLiteNativeLifecycleReuseFailureAndCorruption(t *testing.T) {
 	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalDegraded, knowl.RetrievalUnavailable)
 	store.embedding.FailurePolicy = app.EmbeddingStrict
 	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalFailed, knowl.RetrievalUnavailable)
+
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +217,7 @@ func TestSQLiteNativeLifecycleConcurrentSameDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSQLiteLifecycleRetrieval(t, peer, snapshot.Scope, knowl.RetrievalHybrid, "")
+	snapshot.Pages[0].Body += " corrected route"
 	provider.block = true
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -233,11 +230,8 @@ func TestSQLiteNativeLifecycleConcurrentSameDigest(t *testing.T) {
 	}
 	// Preparation runs outside write locks and publishes no partial readiness.
 	assertSQLiteLifecycleRetrieval(t, peer, snapshot.Scope, knowl.RetrievalFailed, knowl.RetrievalProjectionNotReady)
-	if err := peer.Rebuild(ctx, snapshot); err != nil {
-		t.Fatal(err)
-	}
+	completePeerRebuild(t, ctx, peer, snapshot, provider.release)
 	assertSQLiteLifecycleRetrieval(t, peer, snapshot.Scope, knowl.RetrievalHybrid, "")
-	close(provider.release)
 	select {
 	case err := <-done:
 		assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
@@ -245,10 +239,7 @@ func TestSQLiteNativeLifecycleConcurrentSameDigest(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	assertSQLiteLifecycleRetrieval(t, peer, snapshot.Scope, knowl.RetrievalHybrid, "")
-	_, chunks, _, err := peer.previousProjection(t.Context(), snapshot)
-	if err != nil || len(chunks) != 1 || !slices.Equal(chunks[0].Vector, []float32{0, 1}) {
-		t.Fatalf("peer's complete projection overwritten: %v err=%v", chunks, err)
-	}
+	assertDesiredVectors(t, peer, snapshot.Scope, 1)
 	if err := peer.CheckProjection(t.Context(), snapshot); err != nil {
 		t.Fatal(fmt.Errorf("peer projection: %w", err))
 	}

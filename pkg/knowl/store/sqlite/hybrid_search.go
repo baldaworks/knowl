@@ -144,7 +144,7 @@ func (store *Store) retrieveHybrid(ctx context.Context, scope knowl.ScopeRef, qu
 		var ranked []denseMatch
 		if err == nil {
 			report.ScannedChunks = published.PublishedChunks
-			ranked, err = rankDensePagesTx(ctx, tx, scope, engine.Fingerprint, vectors, sources, channelLimit)
+			ranked, err = rankDensePagesTx(ctx, tx, scope, engine.Fingerprint, vectors, sources, channelLimit, published.Revisioned)
 		}
 		if err != nil {
 			failed := app.FailedRetrievalReport(ctx, report, err)
@@ -199,30 +199,17 @@ func (store *Store) retrieveHybrid(ctx context.Context, scope knowl.ScopeRef, qu
 	if err != nil {
 		return nil, nil, report, resultMetadata, err
 	}
-	lexicalByID := make(map[knowl.PageID]knowl.PageReference, len(lexicalRefs))
-	for _, reference := range lexicalRefs {
-		lexicalByID[reference.ID] = reference
-	}
-	for i, reference := range refs {
-		if lexicalReference, ok := lexicalByID[reference.ID]; ok {
-			refs[i] = lexicalReference
-			continue
+	evidenceErr := hybrid.AttachEvidence(refs, lexicalRefs, denseMatches, func(id knowl.PageID, chunk hybrid.Chunk) (string, error) {
+		return readDenseEvidence(ctx, tx, scope, id, chunk, engine.Space, limits.Characters)
+	})
+	if evidenceErr != nil {
+		failed := app.FailedRetrievalReport(ctx, report, evidenceErr)
+		resultMetadata.VectorProjection = &knowl.VectorProjectionStatus{State: knowl.VectorInvalid, Reason: failed.Reason}
+		report, err = engine.Failure(ctx, report, evidenceErr)
+		if err != nil {
+			return nil, nil, report, resultMetadata, err
 		}
-		chunk, ok := denseMatches[reference.ID]
-		if !ok {
-			continue
-		}
-		snippet, evidenceErr := readDenseEvidence(ctx, tx, scope, reference.ID, chunk, engine.Space, limits.Characters)
-		if evidenceErr != nil {
-			failed := app.FailedRetrievalReport(ctx, report, evidenceErr)
-			resultMetadata.VectorProjection = &knowl.VectorProjectionStatus{State: knowl.VectorInvalid, Reason: failed.Reason}
-			report, err = engine.Failure(ctx, report, evidenceErr)
-			if err != nil {
-				return nil, nil, report, resultMetadata, err
-			}
-			return lexicalRefs[:min(k, len(lexicalRefs))], nil, report, resultMetadata, nil
-		}
-		refs[i].Snippet = snippet
+		return lexicalRefs[:min(k, len(lexicalRefs))], nil, report, resultMetadata, nil
 	}
 	return refs, nil, report, resultMetadata, ctx.Err()
 }

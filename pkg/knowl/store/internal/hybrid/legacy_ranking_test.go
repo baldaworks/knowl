@@ -66,10 +66,10 @@ func RankWithEvidence(ctx context.Context, queries [][]float32, chunks []Chunk, 
 
 // Cosine is the legacy validated near-unit dot baseline, not native true cosine.
 func Cosine(left, right []float32) (float64, error) {
-	if err := validateVector(left, len(left)); err != nil {
+	if err := ValidateVector(left, len(left)); err != nil {
 		return 0, err
 	}
-	if err := validateVector(right, len(left)); err != nil {
+	if err := ValidateVector(right, len(left)); err != nil {
 		return 0, err
 	}
 	dot := 0.0

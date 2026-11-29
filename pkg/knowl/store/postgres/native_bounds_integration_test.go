@@ -30,7 +30,7 @@ func TestPostgresNativePublicBounds(t *testing.T) {
 	dsn := nativeOracleContainer(t)
 	store := nativeOpen(t, dsn, nativeOptions())
 	snapshot := nativeSearchSnapshot([]knowl.PageSnapshot{{ID: boundsPageID, Path: "wiki/bounded-page.md", Digest: boundsPageID, Body: "Original bounded evidence"}})
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	transfer := &nativeTransferCounts{}
@@ -126,7 +126,7 @@ func TestPostgresNativePublicLogicalBytes(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	snapshot := knowl.WorkspaceSnapshot{Scope: "public-byte-bound", SchemaDigest: testSchemaDigest, Pages: []knowl.PageSnapshot{{ID: boundsBytePage, Path: "wiki/byte-page.md", Digest: boundsBytePage, Body: "Original byte bound evidence"}}}
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	const count = 4000
@@ -170,7 +170,7 @@ func TestPostgresNativePublicWaitCancellationAndInvalidDimensions(t *testing.T) 
 	}
 	store := nativeOpen(t, dsn, nativeOptions())
 	snapshot := nativeSearchSnapshot([]knowl.PageSnapshot{{ID: "wait-page", Path: "wiki/wait-page.md", Digest: "wait-page", Body: "Wait evidence"}})
-	if err := store.Rebuild(t.Context(), snapshot); err != nil {
+	if err := store.rebuildLegacy(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	store.db.SetMaxOpenConns(1)

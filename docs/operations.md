@@ -683,8 +683,10 @@ knowl:
     hierarchy: 65m
 ```
 
-`projection_rebuild` bounds a complete dense build, including startup repair and
-SQLite/PostgreSQL projection publication. Its default is 15 minutes.
+`projection_rebuild` bounds an explicit rebuild or one-shot drain. The long-running
+host applies the same deadline to each background worker turn and checkpoints
+progress across turns. Its default is 15 minutes. A growing scope can take
+longer overall without changing this setting.
 `hierarchy` bounds the complete explicit reconciliation, including slot admission,
 planning, canonical commit and publication. When omitted or zero, it defaults to
 the projection budget plus five minutes (20 minutes with default settings).

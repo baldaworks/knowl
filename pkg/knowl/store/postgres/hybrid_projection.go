@@ -3,44 +3,13 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
-	"github.com/baldaworks/knowl/pkg/knowl/store/internal/hybrid"
-	"github.com/baldaworks/knowl/pkg/knowl/store/internal/projectionmeta"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/dense"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
-
-func (store *Store) project(ctx context.Context, snapshot knowl.WorkspaceSnapshot) error {
-	if err := validateScope(snapshot.Scope); err != nil {
-		return err
-	}
-	if store.embedding == nil {
-		return store.Rebuild(ctx, snapshot)
-	}
-	ctx, cancel := context.WithTimeout(ctx, store.embedding.RebuildTimeout())
-	defer cancel()
-	prior, err := store.previousProjection(ctx, snapshot.Scope)
-	if err != nil {
-		return err
-	}
-	var published lexicalObservation
-	if err := store.rebuildLexicalIfCurrent(ctx, snapshot, prior.lexical, &published); err != nil {
-		return err
-	}
-	state, staged, err := store.embedding.BuildWithReuse(ctx, snapshot, snapshotDigest(snapshot), prior.state, prior.chunks, prior.pages)
-	if err != nil {
-		report, failure := store.embedding.Failure(ctx, store.embedding.Report(), err)
-		if ctx.Err() != nil || report.Reason == knowl.RetrievalInvalidInput || report.Reason == knowl.RetrievalInvalidConfiguration {
-			return failure
-		}
-		state = hybrid.ProjectionState{Space: store.embedding.Fingerprint, SnapshotDigest: snapshotDigest(snapshot), Dimensions: store.embedding.Space.Dimensions, Mode: knowl.RetrievalDegraded, Reason: report.Reason}
-		return errors.Join(failure, store.publishEmbeddingsChecked(ctx, snapshot.Scope, state, nil, &published))
-	}
-	return store.publishEmbeddingsChecked(ctx, snapshot.Scope, state, staged, &published)
-}
 
 // lexicalObservation is a local compare-and-swap token, never durable readiness.
 type lexicalObservation struct {
@@ -49,151 +18,68 @@ type lexicalObservation struct {
 	version string
 }
 
-type priorProjection struct {
-	lexical lexicalObservation
-	state   *hybrid.ProjectionState
-	chunks  []hybrid.Chunk
-	pages   []knowl.PageSnapshot
+func (store *Store) project(ctx context.Context, snapshot knowl.WorkspaceSnapshot) error {
+	return dense.Project(ctx, store.embedding, snapshot, store.embedding.RebuildTimeout(), false, store.commitTarget, store.DrainDenseTarget)
 }
 
-func (store *Store) previousProjection(ctx context.Context, scope knowl.ScopeRef) (priorProjection, error) {
-	var prior priorProjection
-	if err := store.verifyNativeVectors(ctx); err != nil {
-		return prior, err
+// Only a canonical commit can request reconciliation against the content store.
+func (store *Store) commitTarget(ctx context.Context, snapshot knowl.WorkspaceSnapshot, explicit bool) (int64, error) {
+	n, err := store.prepareTarget(ctx, snapshot, explicit, false)
+	if err != nil && !explicit && store.embedding != nil && store.embedding.RetryProjection != nil && validateScope(snapshot.Scope) == nil {
+		store.embedding.RetryProjection(snapshot.Scope)
 	}
-	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
-	if err != nil {
-		return prior, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	lexical, err := projectionStatusUsing(ctx, tx, scope)
-	if err != nil {
-		if ctx.Err() != nil {
-			return prior, ctx.Err()
-		}
-		if errors.Is(err, ErrProjectionNotReady) {
-			return prior, nil
-		}
-		return prior, err
-	}
-	prior.lexical = lexicalObservation{exists: true, digest: lexical.SnapshotDigest}
-	if err := tx.QueryRowContext(ctx, `SELECT xmin::text FROM knowl_projection_state WHERE scope=$1`, scope).Scan(&prior.lexical.version); err != nil {
-		return priorProjection{}, err
-	}
-	healthy, err := lexicalProjectionHealthyTx(ctx, tx, lexical)
-	if err != nil {
-		return priorProjection{}, err
-	}
-	if !healthy {
-		return prior, nil
-	}
-	state, chunks, err := maintenanceEmbeddingProjectionTx(ctx, tx, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions)
-	if err != nil {
-		if ctx.Err() != nil {
-			return priorProjection{}, ctx.Err()
-		}
-		var failure *app.EmbeddingError
-		if errors.As(err, &failure) {
-			return prior, nil
-		}
-		return priorProjection{}, err
-	}
-	if state.Mode != knowl.RetrievalHybrid {
-		return prior, nil
-	}
-	pages, err := previousPagesTx(ctx, tx, scope)
-	if err != nil {
-		if ctx.Err() != nil {
-			return priorProjection{}, ctx.Err()
-		}
-		var failure *app.EmbeddingError
-		if errors.As(err, &failure) {
-			return prior, nil
-		}
-		return priorProjection{}, err
-	}
-	prior.state, prior.chunks, prior.pages = &state, chunks, pages
-	return prior, nil
+	return n, err
 }
 
-func lexicalProjectionHealthyTx(ctx context.Context, tx *sql.Tx, state ProjectionState) (bool, error) {
-	for _, check := range []struct {
-		query string
-		want  int
-	}{
-		{`SELECT COUNT(*) FROM knowl_pages WHERE scope=$1`, state.PageCount},
-		{`SELECT COUNT(*) FROM knowl_links WHERE scope=$1`, state.LinkCount},
-	} {
-		var count int
-		if err := tx.QueryRowContext(ctx, check.query, state.Scope).Scan(&count); err != nil {
-			return false, err
-		}
-		if count != check.want {
-			return false, nil
+func (store *Store) prepareTarget(ctx context.Context, snapshot knowl.WorkspaceSnapshot, audit, skipMatching bool) (int64, error) {
+	if err := validateScope(snapshot.Scope); err != nil {
+		return 0, err
+	}
+	var generation int64
+	observed, err := store.observeProjection(ctx, snapshot.Scope)
+	if err != nil {
+		return 0, err
+	}
+	if skipMatching && store.embedding != nil {
+		matching, err := dense.MatchesSnapshot(ctx, store.db, store.embedding, snapshot, snapshotDigest(snapshot))
+		if err != nil || matching {
+			return 0, err
 		}
 	}
-	return true, nil
+	err = store.writeDenseTarget(ctx, snapshot, &observed, nil, &generation, audit)
+	if err == nil && store.embedding != nil && store.embedding.WakeProjection != nil {
+		store.embedding.WakeProjection(snapshot.Scope)
+	}
+	return generation, err
 }
 
-func previousPagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef) ([]knowl.PageSnapshot, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT page_id,path,digest,title,body,format,okf_metadata,wiki_paths FROM knowl_pages WHERE scope=$1 ORDER BY page_id LIMIT $2`, scope, hybrid.MaxChunks+1)
-	if err != nil {
-		return nil, err
+// PrepareDenseTarget restores the durable target on upgrade, retaining a matching
+// target's generation, completed revisions and in-flight claims across restarts.
+func (store *Store) PrepareDenseTarget(ctx context.Context, snapshot knowl.WorkspaceSnapshot) error {
+	_, err := store.prepareTarget(ctx, snapshot, false, true)
+	return err
+}
+
+func (store *Store) DenseTargetReady(ctx context.Context, scope knowl.ScopeRef) (bool, error) {
+	if err := validateScope(scope); err != nil {
+		return false, err
 	}
-	defer func() { _ = rows.Close() }()
-	pages := make([]knowl.PageSnapshot, 0)
-	for rows.Next() {
-		var page knowl.PageSnapshot
-		var format string
-		var metadata, encodedPaths []byte
-		if err := rows.Scan(&page.ID, &page.Path, &page.Digest, &page.Title, &page.Body, &format, &metadata, &encodedPaths); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(encodedPaths, &page.WikiPaths); err != nil {
-			return nil, embeddingFailure(knowl.RetrievalProjectionDrift)
-		}
-		page.OKF, err = projectionmeta.Decode(format, metadata)
-		if err != nil {
-			return nil, embeddingFailure(knowl.RetrievalProjectionDrift)
-		}
-		pages = append(pages, page)
+	if store.embedding == nil {
+		return true, nil
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(pages) > hybrid.MaxChunks {
-		return nil, embeddingFailure(knowl.RetrievalProjectionCapacity)
-	}
-	return pages, nil
+	_, ready, err := dense.ReadPublication(ctx, store.db, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions)
+	return ready, err
+}
+
+func (store *Store) DrainDenseTarget(ctx context.Context, scope knowl.ScopeRef, generation int64) error {
+	return dense.Drain(ctx, store.db, store.embedding, store, scope, generation)
 }
 
 func (store *Store) Rebuild(ctx context.Context, snapshot knowl.WorkspaceSnapshot) error {
 	return store.rebuildWithTimeout(ctx, snapshot, store.embedding.RebuildTimeout())
 }
-
 func (store *Store) rebuildWithTimeout(ctx context.Context, snapshot knowl.WorkspaceSnapshot, timeout time.Duration) error {
-	if store.embedding != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	var published lexicalObservation
-	if err := store.rebuildLexicalChecked(ctx, snapshot, nil, &published); err != nil {
-		return err
-	}
-	if store.embedding == nil {
-		return nil
-	}
-	state, chunks, err := store.embedding.Build(ctx, snapshot, snapshotDigest(snapshot))
-	if err != nil {
-		report, failure := store.embedding.Failure(ctx, store.embedding.Report(), err)
-		if ctx.Err() != nil || report.Reason == knowl.RetrievalInvalidInput || report.Reason == knowl.RetrievalInvalidConfiguration {
-			return failure
-		}
-		state = hybrid.ProjectionState{Space: store.embedding.Fingerprint, SnapshotDigest: snapshotDigest(snapshot), Dimensions: store.embedding.Space.Dimensions, Mode: knowl.RetrievalDegraded, Reason: report.Reason}
-		return errors.Join(failure, store.publishEmbeddingsChecked(ctx, snapshot.Scope, state, nil, &published))
-	}
-	return store.publishEmbeddingsChecked(ctx, snapshot.Scope, state, chunks, &published)
+	return dense.Project(ctx, store.embedding, snapshot, timeout, true, store.commitTarget, store.DrainDenseTarget)
 }
 
 func (store *Store) CheckProjection(ctx context.Context, snapshot knowl.WorkspaceSnapshot) error {
@@ -221,8 +107,7 @@ func (store *Store) CheckProjection(ctx context.Context, snapshot knowl.Workspac
 	return err
 }
 
-// ProjectionDegraded permits one startup repair attempt even when the current
-// fallback policy accepts a durable current-snapshot degraded projection.
+// ProjectionDegraded reports the status of the current scoped projection.
 func (store *Store) ProjectionDegraded(ctx context.Context, scope knowl.ScopeRef) (bool, error) {
 	if store.embedding == nil {
 		return false, nil
@@ -243,22 +128,43 @@ func (store *Store) MaintenanceRetrievalPolicy() *app.MaintenanceRetrievalPolicy
 	return store.embedding.MaintenancePolicy()
 }
 
-// ProjectWithoutInference finishes an existing historical stage without calling
-// a model introduced by a newer policy. Its dense projection requires repair.
+// ProjectWithoutInference records the desired target for later live reconciliation.
 func (store *Store) ProjectWithoutInference(ctx context.Context, commit knowl.ContentCommit) error {
-	if store.embedding != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, store.embedding.RebuildTimeout())
-		defer cancel()
+	ctx, cancel := context.WithTimeout(ctx, store.embedding.RebuildTimeout())
+	defer cancel()
+	_, err := store.commitTarget(ctx, commit.Snapshot, false)
+	return err
+}
+
+func (store *Store) observeProjection(ctx context.Context, scope knowl.ScopeRef) (lexicalObservation, error) {
+	var observed lexicalObservation
+	err := store.db.QueryRowContext(ctx, `SELECT snapshot_digest,xmin::text FROM knowl_projection_state WHERE scope=$1`, scope).Scan(&observed.digest, &observed.version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return observed, nil
 	}
-	snapshot := commit.Snapshot
-	var published lexicalObservation
-	if err := store.rebuildLexicalChecked(ctx, snapshot, nil, &published); err != nil {
+	observed.exists = err == nil
+	return observed, err
+}
+
+// RepairDenseTarget captures a fence before reading canonical content, so a concurrent
+// commit cannot be overwritten by a delayed repair of an older snapshot.
+func (store *Store) RepairDenseTarget(ctx context.Context, scope knowl.ScopeRef, read func(context.Context, knowl.ScopeRef) (knowl.WorkspaceSnapshot, error)) error {
+	if read == nil {
+		return embeddingFailure(knowl.RetrievalInvalidInput)
+	}
+	if err := validateScope(scope); err != nil {
 		return err
 	}
-	if store.embedding == nil {
-		return nil
+	observed, err := store.observeProjection(ctx, scope)
+	if err != nil {
+		return err
 	}
-	state := hybrid.ProjectionState{Space: store.embedding.Fingerprint, SnapshotDigest: snapshotDigest(snapshot), Dimensions: store.embedding.Space.Dimensions, Mode: knowl.RetrievalDegraded, Reason: knowl.RetrievalProjectionNotReady}
-	return store.publishEmbeddingsChecked(ctx, snapshot.Scope, state, nil, &published)
+	snapshot, err := read(ctx, scope)
+	if err != nil {
+		return err
+	}
+	if snapshot.Scope != scope {
+		return embeddingFailure(knowl.RetrievalInvalidInput)
+	}
+	return store.writeDenseTarget(ctx, snapshot, &observed, nil, nil, false)
 }

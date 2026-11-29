@@ -47,7 +47,7 @@ func TestPostgresNativeExhaustiveOracle(t *testing.T) {
 				ordinal int
 			}
 			vectors := map[key][]float32{}
-			rows, err := store.db.QueryContext(t.Context(), "SELECT page_id,ordinal FROM knowl_embedding_chunks WHERE scope=$1", snapshot.Scope)
+			rows, err := store.db.QueryContext(t.Context(), "SELECT page_id,ordinal FROM knowl_dense_chunks WHERE scope=$1", snapshot.Scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +70,7 @@ func TestPostgresNativeExhaustiveOracle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_embedding_chunks SET vector=$1 WHERE scope=$2 AND page_id=$3 AND ordinal=$4", string(encoded), snapshot.Scope, k.id, k.ordinal); err != nil {
+				if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_dense_chunks SET vector=$1 WHERE scope=$2 AND page_id=$3 AND ordinal=$4", string(encoded), snapshot.Scope, k.id, k.ordinal); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -135,7 +135,7 @@ func TestPostgresNativeExhaustiveOracle(t *testing.T) {
 						}
 						// No GROUP BY, ORDER BY, LIMIT, production SQL builder or source join:
 						// enumerate every stored chunk, then apply fixture membership in Go.
-						rows, err := tx.QueryContext(t.Context(), `SELECT page_id,ordinal,1-(vector OPERATOR("vector extension".<=>) $1::"vector extension".vector) FROM knowl_embedding_chunks WHERE scope=$2`, string(encoded), snapshot.Scope)
+						rows, err := tx.QueryContext(t.Context(), `SELECT page_id,ordinal,1-(vector OPERATOR("vector extension".<=>) $1::"vector extension".vector) FROM knowl_dense_chunks WHERE scope=$2`, string(encoded), snapshot.Scope)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -162,7 +162,7 @@ func TestPostgresNativeExhaustiveOracle(t *testing.T) {
 					}
 					for _, limit := range []int{1, 5, 20, 100} {
 						want := searchtest.NativeWinners(scores, limit)
-						matches, err := store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, tc.queries, tc.sources, limit)
+						matches, err := store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, tc.queries, tc.sources, limit, true)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -215,7 +215,7 @@ func TestPostgresNativeNumericalOracleDimensions(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stored string
-			if err := store.db.QueryRowContext(t.Context(), "SELECT vector::text FROM knowl_embedding_chunks WHERE scope=$1", snapshot.Scope).Scan(&stored); err != nil {
+			if err := store.db.QueryRowContext(t.Context(), "SELECT vector::text FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision) WHERE scope=$1", snapshot.Scope).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			var decoded []float32
@@ -237,7 +237,7 @@ func TestPostgresNativeNumericalOracleDimensions(t *testing.T) {
 					t.Fatal(err)
 				}
 				var score float64
-				if err := store.db.QueryRowContext(t.Context(), `SELECT 1-(vector OPERATOR("vector extension".<=>) $1::"vector extension".vector) FROM knowl_embedding_chunks WHERE scope=$2`, string(encoded), snapshot.Scope).Scan(&score); err != nil {
+				if err := store.db.QueryRowContext(t.Context(), `SELECT 1-(vector OPERATOR("vector extension".<=>) $1::"vector extension".vector) FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision) WHERE scope=$2`, string(encoded), snapshot.Scope).Scan(&score); err != nil {
 					t.Fatal(err)
 				}
 				maxError = math.Max(maxError, searchtest.CheckNativeCosine(t, vector, query, score))

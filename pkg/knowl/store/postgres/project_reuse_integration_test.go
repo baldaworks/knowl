@@ -82,10 +82,10 @@ func runPostgresProjectReusesPreparedInputs(t *testing.T, dsn string) {
 func runPostgresProjectRepairsCorruptPriorInputs(t *testing.T, dsn string) {
 	store, provider, snapshot := projectFixture(t, dsn)
 	initial := len(provider.inputs)
-	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET content_hash=$1 WHERE scope=$2`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET content_hash=$1 WHERE scope=$2`, strings.Repeat("f", 64), snapshot.Scope); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Project(t.Context(), knowl.ContentCommit{Snapshot: snapshot}); err != nil {
+	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if got := len(provider.inputs) - initial; got != initial {
@@ -160,7 +160,7 @@ func runPostgresProjectProviderFailure(t *testing.T, dsn string) {
 	assertEmbeddingFailure(t, err, knowl.RetrievalUnavailable)
 	assertEmbeddingFailure(t, store.CheckProjection(t.Context(), snapshot), knowl.RetrievalUnavailable)
 	var count int
-	if err := store.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM knowl_embedding_chunks WHERE scope=$1`, snapshot.Scope).Scan(&count); err != nil {
+	if err := store.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM knowl_dense_targets WHERE scope=$1 AND ready`, snapshot.Scope).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {

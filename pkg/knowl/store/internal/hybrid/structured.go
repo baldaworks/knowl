@@ -24,21 +24,36 @@ type sourceSection struct {
 }
 
 func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.EmbeddingSpace) (PreparedText, error) {
-	if ctx == nil {
-		return PreparedText{}, failure(knowl.RetrievalInvalidInput)
-	}
-	if err := ctx.Err(); err != nil {
+	var result PreparedText
+	err := EmitPageFields(ctx, page, space, func(input string, span TextWindow) error {
+		result.Inputs = append(result.Inputs, input)
+		result.Windows = append(result.Windows, span)
+		return nil
+	})
+	if err != nil {
 		return PreparedText{}, err
 	}
+	return result, nil
+}
+
+// EmitPageFields emits model inputs in ordinal order together with source byte spans.
+// A callback error stops the traversal immediately.
+func EmitPageFields(ctx context.Context, page SemanticFields, space app.EmbeddingSpace, yield func(string, TextWindow) error) error {
+	if ctx == nil || yield == nil {
+		return failure(knowl.RetrievalInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if page.Format != "" && page.Format != projectionmeta.OKFFormat {
-		return PreparedText{}, failure(knowl.RetrievalInvalidInput)
+		return failure(knowl.RetrievalInvalidInput)
 	}
 	if (page.Format == "") != (page.OKF == nil) {
-		return PreparedText{}, failure(knowl.RetrievalInvalidInput)
+		return failure(knowl.RetrievalInvalidInput)
 	}
 	wikiPaths, err := NormalizeWikiPaths(page.WikiPaths)
 	if err != nil {
-		return PreparedText{}, err
+		return err
 	}
 	fields := append([]string{page.Title, page.Body}, wikiPaths...)
 	if page.OKF != nil {
@@ -50,15 +65,18 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 	total := 0
 	for _, field := range fields {
 		if !utf8.ValidString(field) {
-			return PreparedText{}, failure(knowl.RetrievalInvalidInput)
+			return failure(knowl.RetrievalInvalidInput)
 		}
 		total += len(field)
 		if total > MaxSemanticBytes {
-			return PreparedText{}, failure(knowl.RetrievalInputLimit)
+			return failure(knowl.RetrievalInputLimit)
 		}
 	}
 	if !utf8.ValidString(space.PassagePrefix) {
-		return PreparedText{}, failure(knowl.RetrievalInvalidInput)
+		return failure(knowl.RetrievalInvalidInput)
+	}
+	if len(space.PassagePrefix) > 256 {
+		return failure(knowl.RetrievalInputLimit)
 	}
 	contextParts := append([]string{}, wikiPaths...)
 	contextParts = append(contextParts, page.Title)
@@ -69,23 +87,26 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 	}
 	contextText := normalizeSection(strings.Join(contextParts, "\n"))
 	sections := parseSections(page.Body)
-	result := PreparedText{}
+	count := 0
+	emit := func(input string, window TextWindow) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if count >= MaxChunks {
+			return failure(knowl.RetrievalProjectionCapacity)
+		}
+		count++
+		return yield(input, window)
+	}
 	for _, section := range sections {
 		if err := ctx.Err(); err != nil {
-			return PreparedText{}, err
+			return err
 		}
-		prefix := space.PassagePrefix + contextText
-		if section.path != "" {
-			prefix += "\n" + normalizeSection(section.path)
-		}
-		prefix = strings.TrimRight(prefix, "\n")
-		if utf8.RuneCountInString(prefix) > ChunkRunes {
-			return PreparedText{}, failure(knowl.RetrievalInputLimit)
-		}
+		prefix := pageContext(space.PassagePrefix, page.Title, section, contextText)
 		if len(section.blocks) == 0 {
-			if prefix != "" {
-				if err := appendPageInput(&result, prefix, TextWindow{Start: section.heading.start, End: section.heading.end}); err != nil {
-					return PreparedText{}, err
+			if prefix != space.PassagePrefix || section.heading.end > section.heading.start {
+				if err := emit(prefix, TextWindow{Start: section.heading.start, End: section.heading.end}); err != nil {
+					return err
 				}
 			}
 			continue
@@ -96,7 +117,7 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 			if pending == "" {
 				return nil
 			}
-			if err := appendPageInput(&result, prefix+"\n"+pending, window); err != nil {
+			if err := emit(prefix+"\n"+pending, window); err != nil {
 				return err
 			}
 			pending = ""
@@ -110,15 +131,17 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 			}
 			remaining := ChunkRunes - utf8.RuneCountInString(prefix) - 1
 			if remaining < 1 {
-				return PreparedText{}, failure(knowl.RetrievalInputLimit)
+				return failure(knowl.RetrievalInputLimit)
 			}
 			if utf8.RuneCountInString(value) > remaining {
 				if err := flush(); err != nil {
-					return PreparedText{}, err
+					return err
 				}
-				for _, sub := range splitSourceBlockToRunes(page.Body, part, remaining) {
-					if err := appendPageInput(&result, prefix+"\n"+normalizeSection(page.Body[sub.start:sub.end]), TextWindow{Start: sub.start, End: sub.end}); err != nil {
-						return PreparedText{}, err
+				for part.start < part.end {
+					sub := nextSourceBlock(page.Body, part, remaining)
+					part.start = sub.end
+					if err := emit(prefix+"\n"+normalizeSection(page.Body[sub.start:sub.end]), TextWindow{Start: sub.start, End: sub.end}); err != nil {
+						return err
 					}
 				}
 				continue
@@ -129,7 +152,7 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 			}
 			if utf8.RuneCountInString(pending+separator+value) > remaining {
 				if err := flush(); err != nil {
-					return PreparedText{}, err
+					return err
 				}
 				separator = ""
 			}
@@ -140,24 +163,55 @@ func prepareStructuredPage(ctx context.Context, page SemanticFields, space app.E
 			window.End = part.end
 		}
 		if err := flush(); err != nil {
-			return PreparedText{}, err
+			return err
 		}
 	}
-	if len(result.Inputs) == 0 && contextText != "" {
-		if err := appendPageInput(&result, space.PassagePrefix+contextText, TextWindow{}); err != nil {
-			return PreparedText{}, err
-		}
-	}
-	return result, nil
+	return nil
 }
 
-func appendPageInput(result *PreparedText, input string, window TextWindow) error {
-	if len(result.Inputs) == MaxChunks {
-		return failure(knowl.RetrievalProjectionCapacity)
+// Keep short context intact. For verbose pages give priority to the title
+// and nearest heading, then use any remaining budget for additional metadata.
+func pageContext(model, title string, section sourceSection, contextText string) string {
+	const contextRunes = 96
+	full := strings.TrimRight(contextText+"\n"+normalizeSection(section.path), "\n")
+	budget := max(contextRunes/2, contextRunes-utf8.RuneCountInString(model))
+	if utf8.RuneCountInString(full) <= budget {
+		return model + full
 	}
-	result.Inputs = append(result.Inputs, input)
-	result.Windows = append(result.Windows, window)
-	return nil
+	heading := section.path
+	if i := strings.LastIndex(heading, " / "); i >= 0 {
+		heading = heading[i+3:]
+	}
+	title = normalizeSection(title)
+	heading = normalizeSection(heading)
+	if heading != "" && title != "" {
+		title = firstRunes(title, (budget-1)/2)
+	}
+	parts := make([]string, 0, 3)
+	for _, part := range []string{title, heading, contextText} {
+		if part == "" || budget < 1 {
+			continue
+		}
+		if len(parts) > 0 {
+			budget--
+		}
+		part = firstRunes(part, budget)
+		if part != "" {
+			parts = append(parts, part)
+			budget -= utf8.RuneCountInString(part)
+		}
+	}
+	return model + strings.Join(parts, "\n")
+}
+
+func firstRunes(s string, limit int) string {
+	for i := range s {
+		if limit <= 0 {
+			return s[:i]
+		}
+		limit--
+	}
+	return s
 }
 
 func normalizeSection(text string) string {
@@ -218,28 +272,16 @@ func trimBlockEnd(body string, start, end int) int {
 	return end
 }
 
-func splitSourceBlockToRunes(body string, block sourceBlock, limit int) []sourceBlock {
-	var parts []sourceBlock
-	for start := block.start; start < block.end; {
-		end := start
-		count := 0
-		lastLine := 0
-		for end < block.end {
-			_, size := utf8.DecodeRuneInString(body[end:block.end])
-			if count+1 > limit {
-				break
-			}
-			end += size
-			count++
-			if body[end-1] == '\n' {
-				lastLine = end
-			}
-		}
-		if end < block.end && lastLine > start {
-			end = lastLine
-		}
-		parts = append(parts, sourceBlock{start, end})
-		start = end
+func nextSourceBlock(body string, block sourceBlock, limit int) sourceBlock {
+	text := firstRunes(body[block.start:block.end], limit)
+	for utf8.RuneCountInString(normalizeSection(text)) > limit {
+		_, n := utf8.DecodeLastRuneInString(text)
+		text = text[:len(text)-n]
 	}
-	return parts
+	if block.start+len(text) < block.end {
+		if line := strings.LastIndexByte(text, '\n'); line >= 0 {
+			text = text[:line+1]
+		}
+	}
+	return sourceBlock{block.start, block.start + len(text)}
 }
