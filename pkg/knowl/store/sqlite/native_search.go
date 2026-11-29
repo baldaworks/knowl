@@ -19,7 +19,7 @@ type denseMatch struct {
 // in this snapshot.
 // Materializing scalar scores makes invalid values visible before MAX can hide
 // them, and ensures every eligible chunk/window participates before the page limit.
-func rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, queries [][]float32, sources []knowl.SourceID, limit int) ([]denseMatch, error) {
+func rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, queries [][]float32, sources []knowl.SourceID, limit int, revisioned bool) ([]denseMatch, error) {
 	if len(queries) == 0 || len(queries) > hybrid.QueryChunks || limit < 1 || limit > hybrid.CandidateLimit(100) {
 		return nil, embeddingFailure(knowl.RetrievalInvalidInput)
 	}
@@ -44,10 +44,16 @@ func rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, spa
 		filter = ` AND EXISTS(SELECT 1 FROM knowl_page_sources s WHERE s.scope=c.scope AND s.page_id=c.page_id AND s.source_id IN (` + strings.Join(placeholders, ",") + `))`
 	}
 	args = append(args, limit)
+	chunks := "knowl_embedding_chunks c"
+	digest := "c.page_digest"
+	if revisioned {
+		chunks = "knowl_dense_pages d JOIN knowl_dense_chunks c USING(scope,space,page_id,revision)"
+		digest = "d.page_digest"
+	}
 	rows, err := tx.QueryContext(ctx, `WITH queries(vector) AS (VALUES `+strings.Join(values, ",")+`),
 		scored AS MATERIALIZED (
-			SELECT c.page_id,c.page_digest,c.ordinal,c.content_hash,1-vec_distance_cosine(c.vector,q.vector) AS score
-			FROM knowl_embedding_chunks c CROSS JOIN queries q WHERE c.scope=? AND c.space=?`+filter+`
+			SELECT c.page_id,`+digest+` AS page_digest,c.ordinal,c.content_hash,1-vec_distance_cosine(c.vector,q.vector) AS score
+			FROM `+chunks+` CROSS JOIN queries q WHERE c.scope=? AND c.space=?`+filter+`
 		), invalid AS (
 			SELECT EXISTS(SELECT 1 FROM scored WHERE score IS NULL OR abs(score)>1.7976931348623157e308) AS bad
 		), chunk_best AS (

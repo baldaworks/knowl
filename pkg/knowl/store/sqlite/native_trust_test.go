@@ -138,7 +138,7 @@ func assertSQLiteAdmissionPlans(t *testing.T, db *sql.DB, queries []searchtest.V
 			if err := rows.Scan(&addr, &opcode, &p1, &p2, &p3, &p4, &p5, &comment); err != nil {
 				t.Fatal(err)
 			}
-			if opcode == "OpenRead" && (roots[p2] == "knowl_embedding_chunks" || (len(query.Columns) <= 2 && roots[p2] == "knowl_pages")) {
+			if opcode == "OpenRead" && (roots[p2] == "knowl_dense_chunks" || roots[p2] == "knowl_embedding_chunks" || (len(query.Columns) <= 2 && roots[p2] == "knowl_pages")) {
 				t.Fatalf("nonranking read audits population table=%s columns=%v", roots[p2], query.Columns)
 			}
 			if opcode == "OpenRead" {
@@ -222,7 +222,7 @@ func TestNativeTrustReadScalarFailures(t *testing.T) {
 		{"capacity", `UPDATE knowl_embedding_state SET chunk_count=8193`, knowl.RetrievalProjectionCapacity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, snapshot := nativeSearchFixture(t, []knowl.PageSnapshot{{ID: "a", Path: "a.md", Digest: "a", Body: "Original scalar admission evidence"}})
+			store, snapshot := nativeLegacySearchFixture(t, []knowl.PageSnapshot{{ID: "a", Path: "a.md", Digest: "a", Body: "Original scalar admission evidence"}})
 			if _, err := store.db.ExecContext(t.Context(), "PRAGMA ignore_check_constraints=ON"); err != nil {
 				t.Fatal(err)
 			}

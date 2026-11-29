@@ -75,7 +75,7 @@ func TestPostgresNativeTrustReadPlans(t *testing.T) {
 					}
 					var inspect func(vectorPGNode)
 					inspect = func(node vectorPGNode) {
-						if node.Relation == "knowl_embedding_chunks" || (len(query.Columns) <= 2 && node.Relation == "knowl_pages") {
+						if node.Relation == "knowl_dense_chunks" || node.Relation == "knowl_embedding_chunks" || (len(query.Columns) <= 2 && node.Relation == "knowl_pages") {
 							t.Fatalf("nonranking population audit relation=%s columns=%v", node.Relation, query.Columns)
 						}
 						for _, child := range node.Plans {

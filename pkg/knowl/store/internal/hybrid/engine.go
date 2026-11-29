@@ -17,11 +17,13 @@ const FusionRankConstant = 60
 
 // Engine is immutable for one store lifetime. It owns no SQL transactions.
 type Engine struct {
-	Provider       app.EmbeddingProvider
-	Space          app.EmbeddingSpace
-	Fingerprint    string
-	FailurePolicy  app.EmbeddingFailurePolicy
-	rebuildTimeout time.Duration
+	WakeProjection  func(knowl.ScopeRef)
+	RetryProjection func(knowl.ScopeRef)
+	Provider        app.EmbeddingProvider
+	Space           app.EmbeddingSpace
+	Fingerprint     string
+	FailurePolicy   app.EmbeddingFailurePolicy
+	rebuildTimeout  time.Duration
 }
 
 func New(options []app.EmbeddingOptions) (*Engine, error) {
@@ -56,7 +58,7 @@ func New(options []app.EmbeddingOptions) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{Provider: option.Provider, Space: space, Fingerprint: hash, FailurePolicy: policy, rebuildTimeout: option.RebuildTimeout}, nil
+	return &Engine{WakeProjection: option.WakeProjection, RetryProjection: option.RetryProjection, Provider: option.Provider, Space: space, Fingerprint: hash, FailurePolicy: policy, rebuildTimeout: option.RebuildTimeout}, nil
 }
 
 // RebuildTimeout returns the complete-build budget, including for an inert engine.
@@ -194,7 +196,7 @@ func (engine *Engine) build(ctx context.Context, snapshot knowl.WorkspaceSnapsho
 				return failure(knowl.RetrievalInvalidResponse)
 			}
 			for i, ordinal := range pendingOrdinals {
-				if err := validateVector(vectors[i], engine.Space.Dimensions); err != nil {
+				if err := ValidateVector(vectors[i], engine.Space.Dimensions); err != nil {
 					return err
 				}
 				pageChunks[ordinal].Vector = vectors[i]
@@ -311,7 +313,7 @@ func (engine *Engine) EmbedQuery(ctx context.Context, prepared PreparedText) ([]
 		return nil, failure(knowl.RetrievalInvalidResponse)
 	}
 	for _, vector := range vectors {
-		if err := validateVector(vector, engine.Space.Dimensions); err != nil {
+		if err := ValidateVector(vector, engine.Space.Dimensions); err != nil {
 			return nil, err
 		}
 	}
@@ -322,5 +324,5 @@ func (engine *Engine) MaintenancePolicy() *app.MaintenanceRetrievalPolicy {
 	if engine == nil {
 		return nil
 	}
-	return &app.MaintenanceRetrievalPolicy{Mode: knowl.RetrievalHybrid, ModelSpace: engine.Fingerprint, Preprocessing: PreprocessingVersion, VectorNormalization: "unit-float32-v1", Fusion: "page-max-native-cosine-rrf-v2", RankConstant: FusionRankConstant, MinimumCandidates: 20, MaximumCandidates: 100, CandidateMultiplier: 4, MaxChunks: MaxChunks, MaxProjectionBytes: MaxProjectionBytes, FailurePolicy: engine.FailurePolicy}
+	return &app.MaintenanceRetrievalPolicy{Mode: knowl.RetrievalHybrid, ModelSpace: engine.Fingerprint, Preprocessing: PreprocessingVersion, VectorNormalization: "unit-float32-v1", Fusion: "page-max-native-cosine-rrf-v2", RankConstant: FusionRankConstant, MinimumCandidates: 20, MaximumCandidates: 100, CandidateMultiplier: 4, Projection: app.IncrementalProjection, FailurePolicy: engine.FailurePolicy}
 }

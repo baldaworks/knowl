@@ -1,5 +1,7 @@
 # Context and maintenance baseline
 
+The [automatic dense indexing evaluation](testing/automatic-dense-index.md) exercises corpus growth and citations from ordinary hybrid retrieval.
+
 For the public SearchTome retrieval benchmark, see the [runbook](testing/searchtome.md)
 and [recorded E5, EmbeddingGemma 2 and LiteRT-LM results](testing/searchtome-results.md).
 These measurements use a different corpus from the controlled baseline below.
@@ -230,9 +232,7 @@ small diagnostic set, not traffic-weighted relevance judgments. The tail pages
 were already in top five before the change. A separate model probe found the
 best E5 window beyond ordinal 15 for two of the three tail questions and in the
 first 16 for the third. All three result excerpts lacked their selected tail
-marker because lexical evidence took priority on mixed-channel hits. The
-deterministic dense-only regression checks that a winning tail window does show
-its original text. Full coverage establishes availability to the model; it
+marker because lexical evidence took priority on mixed-channel hits. That result described the earlier snippet policy. Current hybrid retrieval uses the winning passage for dual-channel results as well. The shared store contract exercises both cases. Full coverage establishes availability to the model; it
 does not guarantee that a tail window wins ranking or that a page enters top-k.
 Timings include the API runtime and exact vector scan, and are observations for
 this machine and corpus, not deployment limits. Private page text was not added

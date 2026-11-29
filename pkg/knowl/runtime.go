@@ -29,6 +29,7 @@ type Options struct {
 
 // Host composes canonical content, operational state, application services, HTTP, and MCP.
 type Host struct {
+	dense            *denseScheduler
 	config           Config
 	workspace        *contentfs.Workspace
 	workspaces       *ScopeWorkspaceResolver

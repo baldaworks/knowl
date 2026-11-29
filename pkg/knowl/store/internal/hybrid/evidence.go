@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/lexical"
@@ -29,7 +30,8 @@ func OriginalEvidence(ctx context.Context, fields SemanticFields, space app.Embe
 	if span.Start < 0 || span.End < span.Start || span.End > len(fields.Body) {
 		return "", failure(knowl.RetrievalProjectionDrift)
 	}
-	original := fields.Body[span.Start:span.End]
+	passage := fields.Body[span.Start:span.End]
+	original := passage
 	section := evidenceSection(fields.Body, span)
 	if section != nil {
 		parts := make([]string, 0, len(section.ancestry)+2)
@@ -62,8 +64,10 @@ func OriginalEvidence(ctx context.Context, fields SemanticFields, space app.Embe
 		characters = lexical.DefaultSnippetRunes
 	}
 	characters = min(characters, lexical.MaxSnippetRunes)
-	runes := []rune(original)
-	return string(runes[:min(len(runes), characters)]), nil
+	if passage != "" && utf8.RuneCountInString(original) > characters {
+		return firstRunes(passage, characters), nil
+	}
+	return firstRunes(original, characters), nil
 }
 
 func evidenceSection(body string, span TextWindow) *sourceSection {
@@ -79,6 +83,29 @@ func evidenceSection(body string, span TextWindow) *sourceSection {
 		// One input can contain consecutive blocks from this section.
 		if len(section.blocks) > 0 && section.blocks[0].start <= span.Start && span.End <= section.blocks[len(section.blocks)-1].end {
 			return &section
+		}
+	}
+	return nil
+}
+
+// AttachEvidence selects the winning semantic passage for dense candidates,
+// including pages also found by title or body terms. Lexical-only candidates
+// retain their lexical excerpts and all references retain source provenance.
+func AttachEvidence(refs, lexicalRefs []knowl.PageReference, winners map[knowl.PageID]Chunk, read func(knowl.PageID, Chunk) (string, error)) error {
+	byID := make(map[knowl.PageID]knowl.PageReference, len(lexicalRefs))
+	for _, ref := range lexicalRefs {
+		byID[ref.ID] = ref
+	}
+	for i, ref := range refs {
+		if lexicalRef, ok := byID[ref.ID]; ok {
+			refs[i] = lexicalRef
+		}
+		if chunk, ok := winners[ref.ID]; ok {
+			snippet, err := read(ref.ID, chunk)
+			if err != nil {
+				return err
+			}
+			refs[i].Snippet = snippet
 		}
 	}
 	return nil

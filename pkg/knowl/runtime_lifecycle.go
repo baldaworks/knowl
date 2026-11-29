@@ -30,8 +30,26 @@ const (
 var _ lifecycle.Lifecycle = (*Host)(nil)
 
 // PrepareReadOnly marks a composed, preflighted host ready for in-process read
-// handlers without binding a listener or starting operation and source jobs.
+// handlers without binding a listener or starting operation and source jobs. A short-lived
+// reader first waits for the configured dense projection under its rebuild budget.
 func (host *Host) PrepareReadOnly() error {
+	if host.dense != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), host.config.Timeouts.ProjectionRebuild)
+		defer cancel()
+		if err := host.acquireStartup(ctx); err != nil {
+			return err
+		}
+		defer func() { <-host.startGate }()
+		host.mu.Lock()
+		closed := host.closed
+		host.mu.Unlock()
+		if closed {
+			return ErrHostClosed
+		}
+		if err := host.dense.drain(ctx); err != nil {
+			return err
+		}
+	}
 	host.mu.Lock()
 	defer host.mu.Unlock()
 	if host.closed {
@@ -225,8 +243,9 @@ func (host *Host) Stop(ctx context.Context) error {
 		component string
 		err       error
 	}
-	results := make(chan shutdownResult, 5)
-	components := 4
+	results := make(chan shutdownResult, 6)
+	components := 5
+	go func() { results <- shutdownResult{component: "dense projection", err: host.dense.stop(ctx)} }()
 	go func() {
 		err := host.acquireStartup(ctx)
 		if err == nil {
@@ -289,7 +308,19 @@ func (host *Host) Close() error {
 }
 
 // Ready reports whether preflight and the selected lifecycle mode completed.
-func (host *Host) Ready() bool { return host.ready.Load() }
+func (host *Host) Ready() bool {
+	if !host.ready.Load() {
+		return false
+	}
+	if host.dense != nil && host.dense.strict {
+		for _, scope := range host.dense.scopes {
+			if !host.dense.strictReady(scope) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // ScopesReadiness reports configured public names without durable references,
 // physical paths, or underlying validation details.
@@ -307,8 +338,8 @@ func (host *Host) ScopesReadiness() []ScopeReadiness {
 			state.Reason = scopeReadinessUnavailable
 		default:
 			_, err := host.workspaces.Resolve(scope.Ref)
-			state.Ready = err == nil
-			if err != nil {
+			state.Ready = err == nil && host.dense.strictReady(scope.Ref)
+			if !state.Ready {
 				state.Reason = scopeReadinessUnavailable
 			}
 		}

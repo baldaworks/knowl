@@ -118,7 +118,26 @@ func validateNativeSchema(ctx context.Context, db *sql.DB, provider *goose.Provi
 	}
 	var valid bool
 	err = db.QueryRowContext(ctx, `SELECT
-        (SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_embedding_chunks'::regclass AND attnum>0 AND NOT attisdropped)=8
+        (SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_dense_chunks'::regclass AND attnum>0 AND NOT attisdropped)=8
+        AND NOT EXISTS (
+            SELECT 1 FROM (VALUES ('scope','text'::regtype::oid),('space','text'::regtype::oid),
+                ('page_id','text'::regtype::oid),('revision','text'::regtype::oid),('ordinal','int4'::regtype::oid),
+                ('content_hash','text'::regtype::oid),('dimensions','int4'::regtype::oid),('vector',$1::oid)) expected(name,type_oid)
+            LEFT JOIN pg_attribute a ON a.attrelid='knowl_dense_chunks'::regclass AND a.attname=expected.name AND NOT a.attisdropped
+            WHERE a.attnum IS NULL OR a.atttypid<>expected.type_oid OR NOT a.attnotnull OR a.atttypmod<>-1)
+        AND (SELECT count(*) FROM pg_constraint WHERE conrelid='knowl_dense_chunks'::regclass)=6
+        AND NOT EXISTS (
+            SELECT 1 FROM (VALUES
+                ('knowl_dense_chunks_check',format('CHECK ((%s(vector) = dimensions))',CASE WHEN pg_function_is_visible($2::oid) THEN 'vector_dims' ELSE quote_ident($3)||'.vector_dims' END)),
+                ('knowl_dense_chunks_content_hash_check','CHECK ((length(content_hash) = 64))'),
+                ('knowl_dense_chunks_dimensions_check','CHECK (((dimensions >= 1) AND (dimensions <= 4096)))'),
+                ('knowl_dense_chunks_ordinal_check','CHECK ((ordinal >= 0))'),
+                ('knowl_dense_chunks_pkey','PRIMARY KEY (scope, space, page_id, revision, ordinal)'),
+                ('knowl_dense_chunks_scope_space_page_id_revision_fkey','FOREIGN KEY (scope, space, page_id, revision) REFERENCES knowl_dense_revisions(scope, space, page_id, revision) ON DELETE CASCADE')
+            ) expected(name,definition)
+            LEFT JOIN pg_constraint c ON c.conrelid='knowl_dense_chunks'::regclass AND c.conname=expected.name
+            WHERE c.oid IS NULL OR NOT c.convalidated OR pg_get_constraintdef(c.oid)<>expected.definition)
+        AND (SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_embedding_chunks'::regclass AND attnum>0 AND NOT attisdropped)=8
         AND NOT EXISTS (
             SELECT 1 FROM (VALUES ('scope','text'::regtype::oid),('space','text'::regtype::oid),('page_id','text'::regtype::oid),('page_digest','text'::regtype::oid),('ordinal','int4'::regtype::oid),('content_hash','text'::regtype::oid),('dimensions','int4'::regtype::oid),('vector',$1::oid)) expected(name,type_oid)
             LEFT JOIN pg_attribute a ON a.attrelid='knowl_embedding_chunks'::regclass AND a.attname=expected.name AND NOT a.attisdropped

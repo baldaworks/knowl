@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/dense"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/hybrid"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,12 +14,20 @@ import (
 type publishedDenseProjection struct {
 	State           hybrid.ProjectionState
 	PublishedChunks int
+	Revisioned      bool
 }
 
 // readDenseProjectionTx admits existing publication state without coverage or
 // vector audits. Full integrity is established by publication and maintenance.
 func (store *Store) readDenseProjectionTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, dimensions int) (result publishedDenseProjection, err error) {
 	defer func() { err = denseValidationError(ctx, err) }()
+	current, ready, readErr := dense.ReadPublication(ctx, tx, scope, space, dimensions)
+	if readErr != nil {
+		return result, readErr
+	}
+	if ready {
+		return publishedDenseProjection{State: current, PublishedChunks: current.ChunkCount, Revisioned: true}, nil
+	}
 	state := &result.State
 	var bounded, currentFormat bool
 	err = tx.QueryRowContext(ctx, `SELECT
@@ -28,7 +37,8 @@ func (store *Store) readDenseProjectionTx(ctx context.Context, tx *sql.Tx, scope
 		AND isfinite(e.ready_at), e.native_format=1
 		FROM knowl_embedding_state e JOIN knowl_projection_state p ON p.scope=e.scope WHERE e.scope=$1`, scope).Scan(&bounded, &currentFormat)
 	if errors.Is(err, sql.ErrNoRows) {
-		return result, embeddingFailure(knowl.RetrievalProjectionNotReady)
+		result.State, err = dense.PendingState(ctx, tx, scope, space, dimensions, current)
+		return result, err
 	}
 	if err != nil {
 		return result, err

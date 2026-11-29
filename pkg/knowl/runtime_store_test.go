@@ -36,7 +36,7 @@ func (p *startupTrustProvider) Embed(_ context.Context, inputs []string) ([][]fl
 	return vectors, nil
 }
 
-func TestEnsureProjectionTrustsReadyAndRepairsDegraded(t *testing.T) {
+func TestPrepareDenseTargetReusesReadyAndRecordsHistoricalChanges(t *testing.T) {
 	p := &startupTrustProvider{}
 	store, err := sqlite.Open(t.Context(), t.TempDir()+"/startup.sqlite", app.EmbeddingOptions{Provider: p, Space: app.EmbeddingSpace{Model: "startup-trust-model", Revision: "1", Dimensions: 2}})
 	if err != nil {
@@ -48,16 +48,28 @@ func TestEnsureProjectionTrustsReadyAndRepairsDegraded(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := p.calls
-	if err := ensureProjection(t.Context(), store, store, snapshot); err != nil {
+	if err := store.PrepareDenseTarget(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != before {
 		t.Fatalf("ready startup rebuilt: calls=%d before=%d", p.calls, before)
 	}
+	snapshot.Pages[0].Body = "Changed historical evidence"
+	snapshot.Pages[0].Digest = "b"
 	if err := store.ProjectWithoutInference(t.Context(), domain.ContentCommit{Snapshot: snapshot}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureProjection(t.Context(), store, store, snapshot); err != nil {
+	if err := store.PrepareDenseTarget(t.Context(), snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != before {
+		t.Fatal("historical replay triggered inference")
+	}
+	generation, err := store.DenseTargetGeneration(t.Context(), snapshot.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DrainDenseTarget(t.Context(), snapshot.Scope, generation); err != nil {
 		t.Fatal(err)
 	}
 	if p.calls != before+1 {

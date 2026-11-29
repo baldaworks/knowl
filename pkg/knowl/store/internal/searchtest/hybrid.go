@@ -158,7 +158,7 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 			t.Fatalf("API fallback invented projection check: %v %+v %v", ids, metadata, err)
 		}
 	})
-	t.Run("dense-only result shows original tail evidence", func(t *testing.T) {
+	t.Run("dense and dual-channel results show original tail evidence", func(t *testing.T) {
 		index := factory(t, app.EmbeddingOptions{Provider: tailEvidenceProvider{}, Space: space, FailurePolicy: app.EmbeddingStrict})
 		t.Cleanup(func() { _ = index.Close() })
 		snap := snapshot(t)
@@ -166,12 +166,17 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 		if err := index.Rebuild(t.Context(), snap); err != nil {
 			t.Fatal(err)
 		}
-		refs, report, err := index.SearchWithReport(t.Context(), snap.Scope, "paraphrasedneedle", knowl.ReadLimits{Pages: 1, Characters: 80}, nil)
-		if err != nil || report.Effective != knowl.RetrievalHybrid || len(refs) != 1 || refs[0].ID != hybridTargetID {
-			t.Fatalf("tail search: refs=%+v report=%+v err=%v", refs, report, err)
-		}
-		if !strings.Contains(refs[0].Snippet, "beta") {
-			t.Fatalf("dense-only snippet lost tail evidence: %q", refs[0].Snippet)
+		for _, query := range []string{"paraphrasedneedle", hybridTargetTitle} {
+			refs, report, err := index.SearchWithReport(t.Context(), snap.Scope, query, knowl.ReadLimits{Pages: 1, Characters: 80}, nil)
+			if err != nil || report.Effective != knowl.RetrievalHybrid || len(refs) != 1 || refs[0].ID != hybridTargetID {
+				t.Fatalf("tail search: refs=%+v report=%+v err=%v", refs, report, err)
+			}
+			if (report.LexicalCandidates != 0) != (query == hybridTargetTitle) {
+				t.Fatalf("query %q has unexpected lexical candidates: %d", query, report.LexicalCandidates)
+			}
+			if !strings.Contains(refs[0].Snippet, "beta") {
+				t.Fatalf("query %q lost winning tail evidence: %q", query, refs[0].Snippet)
+			}
 		}
 	})
 	t.Run("semantic query and direct source seed", func(t *testing.T) {
@@ -325,6 +330,9 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 			if calls != provider.count() {
 				t.Fatal("invalid or cancelled input invoked provider")
 			}
+			// Existing verified inputs are reusable even while the provider is offline.
+			snap.Pages[0].Body += " newly committed passage"
+			snap.Pages[0].Digest += "new"
 			err = index.Rebuild(t.Context(), snap)
 			if policy == app.EmbeddingStrict && !errors.Is(err, app.ErrEmbedding) || policy == app.EmbeddingFallbackLexical && err != nil {
 				t.Fatalf("rebuild=%v", err)

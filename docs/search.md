@@ -15,20 +15,14 @@ close unequal scores keep native database order, without an ordering epsilon.
 This can change page order or evidence from the old near-unit Go dot product,
 and between backends. Lexical ordering and bounded fusion remain unchanged.
 
-Knowl owns database writes. Publication, maintenance reuse and recovery fully
-validate coverage, model/dimensions, counts, budgets and vectors before atomic
-ready publication; page changes invalidate incompatible projections. Search,
-context selection, startup and lint admit existing scalar readiness, snapshot
-and active model state. Search also validates the current page digest, ordinal
-and content hash wherever it consumes winning evidence. Ordinary reads neither
-transfer stored vectors into Go nor repeat full coverage/vector integrity
-audits. Detecting arbitrary out-of-band SQL corruption in nonselected rows on
-each read is outside this trust boundary; startup and lint are admission/repair
-checks, not offline integrity auditors. [Paired measurements](testing/native-vectors.md)
-retain the original slow-query results alongside the refined implementation;
-exact scans and isolated kernels imply no production latency promise.
-The trust refinement reuses existing validated native-format readiness and
-requires no new schema migration, cache, setting or rebuild solely for that change.
+Knowl publishes a scope only when every page revision for the current lexical
+snapshot and model space is complete. Searches pin that publication in one
+database read transaction. The database scores the eligible vectors and Knowl
+validates each winning passage against its canonical page. When both channels match a page, its evidence card uses the original winning semantic passage. The ordinary read
+path transfers only candidates and their source evidence. An explicit rebuild
+also audits stored vectors and repairs damaged revisions.
+[Native search measurements](testing/native-vectors.md) describe the exact
+scoring implementation.
 
 Search configuration is independent of how you run Knowl: project-local CLI,
 MCP/HTTP service and Go applications share the same retrieval behavior. The
@@ -54,27 +48,15 @@ Catalog titles are indexing context, not source evidence. Returned snippets stil
 come from the original page. Renaming or moving a catalog changes the inputs of
 its affected pages even when those page bytes do not change. Normal publication
 recomputes those vectors and reuses unchanged authenticated inputs; explicit
-rebuild recomputes the projection. Reordering catalog links does not change the
+rebuild audits matching revisions before reuse. Reordering catalog links does not change the
 semantic input. SQLite and PostgreSQL persist the path context with the page so
 evidence validation and reuse reconstruct the same input that was embedded.
 
-All distinct placements must fit the existing source/semantic limits and the
-384-rune input prefix budget alongside metadata and local headings. Escaping
-catalog targets, cycles or oversized path context are rejected, rather than
-silently choosing a parent or dropping a path. The existing embedding failure
-policy applies when semantic preparation cannot fit the input. Unresolved catalog links add no
-embedding context and remain visible to the existing lint/publication checks,
-so snapshots used for diagnostics and repair retain their previous behavior. More context
-leaves less room for body text in each chunk and can increase the chunk count.
-
-The wiki-path preprocessing version changes model-space identity. Upgrade with
-writers stopped, apply automatic Goose migration **27** on both backends, and
-let the matching binary rebuild the dense projection once at startup. No new
-configuration or canonical-page rewrite is required. Afterwards normal
-publication can reuse unchanged inputs. For rollback, use the matching schema
-and binary and rebuild derived projections from the canonical workspace; a
-schema downgrade removes the stored path context. Existing benchmark results
-predate this preprocessing change and do not establish its search quality.
+Knowl reserves space for body text in every passage. If the full path, title,
+metadata and heading context is too long, the encoder prioritizes the title and
+nearest heading. Body passages continue to the end of the page, retaining their
+original byte offsets for citation. Invalid path references remain visible in
+workspace validation. A change to the encoder version creates a new model space.
 
 ## Configure an embedding API
 
@@ -126,22 +108,21 @@ required prefixes and server truncation disabled.
 | Response | At most 1 MiB; complete unique indices, exact model/dimensions, finite nonzero normalized vectors |
 | Inference | 10-second request bound or earlier caller deadline; four concurrent client requests, no hidden retry |
 | Semantic input | Markdown/OKF pages: heading sections, up to 384 runes per input, split at block boundaries; queries and source signals: up to four 384-rune windows with 64-rune overlap |
-| Projection | At most 8,192 chunks, 1 MiB of page coverage metadata and 64 MiB total per scope; 15-minute rebuild or earlier caller deadline |
+| Dense indexing | One page revision at a time, up to 16 inputs per checkpoint. The host gives each configured scope a turn. |
 
-The 64 MiB bound accounts for logical float32 vector payload and bounded metadata,
-not extra PostgreSQL native-storage headers. Dimensions 1–4096 are supported by
-exact scalar retrieval; no ANN index, chunk shortlist or increased capacity is
-implied. `ScannedChunks` is the admitted published full-scope chunk count before
-source filtering, not a fresh integrity audit or the SQL candidate count.
-Candidates/evidence remain bounded by `min(100,max(20,4*k))`; exhaustive eligible
-cosine scoring remains database work proportional to the population/windows.
+A scope can grow past 8,192 chunks, 64 MiB of vectors and 1 MiB of legacy
+coverage metadata on the same configuration. The worker records page revisions
+and their progress in the database. A checkpoint bounds inference and vector
+memory independently of scope size. The canonical snapshot and lexical
+projection still process the scope, and exact semantic scoring costs grow with
+the eligible chunk population and query windows. Model dimensions range from
+1 to 4,096. `ScannedChunks` reports the published chunk count before source
+filtering. The candidate limit is `min(100,max(20,4*k))`.
 
-Rune limits are not tokenizer limits. The service must reject token overflow
-rather than silently truncate; the pinned TEI reports `input_limit`. Chunk/rune
-coverage omissions for bounded queries/source signals appear in the Go report;
-ready page projections have zero omissions. Lexical full-field indexing and
-maintenance's complete-page/request limits still apply. Larger corpora require a
-separately evaluated capacity design; these bounds are not throughput promises.
+Rune limits are independent of tokenizer limits. The embedding service must
+reject token overflow. Classification and fallback use the same rules as
+query-time inference. Bounded query and source windows report omissions.
+Canonical page-size and maintenance-request validation remain in effect.
 
 Public HTTP/MCP retrieve returns at most three ranked compact cards. Each card
 contains `page_id`, title, an extractive snippet of at most 800 Unicode code
@@ -175,25 +156,39 @@ model space, complete prior state and prepared input match. An unchanged
 snapshot or a source-only revision therefore needs no new page embeddings;
 changed sections require new embeddings.
 
-An explicit rebuild replaces lexical state and computes every page vector again
-in batches of at most 16 without holding SQL locks during inference. Dense
-publication checks the current snapshot and complete page coverage; a
-conflicting update discards a stale build. A classified failure saves degraded
-state even under strict policy. After successful required schema initialization,
-lexical fallback allows startup to be ready while semantic retrieval is degraded;
-`/readyz` alone is not a hybrid guarantee.
-Read the retrieval status. Invalid input and caller cancellation never return
-successful fallback.
+A canonical commit updates lexical rows and the desired dense revisions in one
+transaction, then wakes the host worker. Each turn validates and checkpoints a
+bounded batch. The next turn resumes that page or processes another scope.
+Unchanged desired pages retain their work across edits. A reader can use hybrid
+search as soon as the worker atomically publishes the complete current scope.
+While a scope is catching up, lexical policy serves lexical evidence and reports
+degradation. Strict policy withholds readiness and returns classified errors
+until that scope is current.
 
-Queries never trigger a rebuild or download a model. After repairing a degraded
-service, restart Knowl to retry the projection once during startup. Embedded
-applications can call `knowl.RebuildProjection(ctx, config, snapshot)` explicitly.
-Changing model/revision/dimensions/prefixes requires fresh embeddings for the
-new model space and changes maintenance identity. The structured page input
-version also changes model-space identity: existing dense state is rebuilt once
-on startup before later projections can reuse unchanged inputs. A strict
-projection error can occur after a canonical commit: repair the derived
-projection, preserving the committed facts and raw evidence.
+If a canonical write succeeds while its SQL transaction fails, the operation
+reports a projection failure. The last successful SQL snapshot can still serve
+queries, including a page just removed from the workspace, until the host
+automatically reconciles that scope. The atomic visibility boundary is the
+successful lexical and desired-revision transaction.
+
+The worker also polls durable targets, retries transient failures with backoff
+and resumes after restart. Correcting an invalid page creates a new desired
+revision. Provider inference runs outside writer transactions. Old revisions
+are removed incrementally after they cease to be desired. Maintenance replay
+preserves recorded decisions and never calls the model for a historical result.
+
+Short-lived readers and explicit drains use the caller or configured rebuild
+deadline. An explicit `knowl.RebuildProjection(ctx, config, snapshot)` audits
+the selected snapshot and drives its target through the same bounded batches.
+Changing model, revision, dimensions, prefixes or encoder identity automatically
+builds a compatible projection. An unsuccessful strict operation can leave
+committed canonical data pending dense repair. Check the retrieval status to
+confirm that a particular query ran in hybrid mode.
+
+Goose migration 30 adds durable targets and revisions on both stores. SQLite
+also stores the new float32 chunk rows there. PostgreSQL optional migration 2
+adds the native pgvector chunk table. On upgrade, a configured host derives its
+desired revisions from canonical pages and starts indexing automatically.
 
 Migration 16 originally added disposable vector state/reports, and 21 coverage.
 The native transition is numbered Goose SQL migration 26 on both backends: it adds a format
@@ -204,7 +199,7 @@ shared-library load path or external model process is needed for its SQL math.
 Inference still uses the configured provider.
 
 Stop old writers, start the matching binary to apply migrations automatically,
-let startup rebuild, verify actual semantic retrieval and only then resume.
+allow background indexing to finish and verify an actual hybrid retrieval.
 Format/preprocessing changes require
 fresh dense publication; do not treat legacy state as ready. PostgreSQL's base
 stream stays extension-free and its additional optional Goose SQL migration 1 converts

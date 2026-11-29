@@ -14,7 +14,7 @@ The default SQLite binary bundles native cosine SQL, including CGO-free builds;
 it needs no separately installed SQLite extension. Embeddings remain off until
 configured and still require their chosen provider. Native format upgrades run
 numbered Goose migrations automatically during startup: stop old writers, start
-the matching binary, let startup rebuild and verify before resuming.
+the matching binary, let the worker publish the current scope and verify a hybrid query.
 See [search/recovery](search.md) and the
 [current and historical measurements](testing/native-vectors.md). For a PostgreSQL store,
 see [PostgreSQL setup](postgres.md): the operator provisions pgvector once when

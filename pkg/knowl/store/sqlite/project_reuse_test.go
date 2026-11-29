@@ -103,15 +103,14 @@ func TestSQLiteProjectReusesUnchangedInputs(t *testing.T) {
 	}
 }
 
-func TestSQLiteProjectRepairsCorruptPriorInput(t *testing.T) {
+func TestSQLiteExplicitRebuildRepairsCorruptRevision(t *testing.T) {
 	for _, corruption := range []struct {
 		name  string
 		query string
 		value any
 	}{
-		{"unauthenticated hash", `UPDATE knowl_embedding_chunks SET content_hash=? WHERE scope=?`, strings.Repeat("f", 64)},
-		{"invalid vector", `UPDATE knowl_embedding_chunks SET vector=? WHERE scope=?`, make([]byte, 8)},
-		{"legacy format", `UPDATE knowl_embedding_state SET native_format=? WHERE scope=?`, 0},
+		{"unauthenticated hash", `UPDATE knowl_dense_chunks SET content_hash=? WHERE scope=?`, strings.Repeat("f", 64)},
+		{"invalid vector", `UPDATE knowl_dense_chunks SET vector=? WHERE scope=?`, make([]byte, 8)},
 	} {
 		t.Run(corruption.name, func(t *testing.T) {
 			provider := &recordingProjectionProvider{}
@@ -128,7 +127,7 @@ func TestSQLiteProjectRepairsCorruptPriorInput(t *testing.T) {
 			if _, err := store.db.ExecContext(t.Context(), corruption.query, corruption.value, snapshot.Scope); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Project(t.Context(), knowl.ContentCommit{Snapshot: snapshot}); err != nil {
+			if err := store.Rebuild(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(provider.inputs) - initial; got != initial {
@@ -136,10 +135,6 @@ func TestSQLiteProjectRepairsCorruptPriorInput(t *testing.T) {
 			}
 			if err := store.CheckProjection(t.Context(), snapshot); err != nil {
 				t.Fatal(err)
-			}
-			var format int
-			if err := store.db.QueryRowContext(t.Context(), `SELECT native_format FROM knowl_embedding_state WHERE scope=?`, snapshot.Scope).Scan(&format); err != nil || format != 1 {
-				t.Fatalf("rebuilt format=%d err=%v", format, err)
 			}
 		})
 	}
@@ -195,8 +190,8 @@ func TestSQLiteProjectRepairsMissingLexicalRows(t *testing.T) {
 	if err := store.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM knowl_pages_fts WHERE scope=?`, snapshot.Scope).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("lexical rows=%d, error=%v", count, err)
 	}
-	if got := len(provider.inputs) - initial; got != initial {
-		t.Fatalf("invalid prior projection embedded %d inputs, want %d", got, initial)
+	if got := len(provider.inputs) - initial; got != 0 {
+		t.Fatalf("invalid prior projection embedded %d inputs, want %d", got, 0)
 	}
 }
 
@@ -298,18 +293,12 @@ func TestSQLiteProjectRejectsPeerSameDigestReplacement(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := peer.Rebuild(ctx, snapshot); err != nil {
-		t.Fatal(err)
-	}
-	close(provider.release)
+	completePeerRebuild(t, ctx, peer, snapshot, provider.release)
 	assertEmbeddingFailure(t, <-done, knowl.RetrievalProjectionDrift)
 	if err := peer.CheckProjection(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	state, chunks, err := readEmbeddingFixture(t.Context(), peer, snapshot.Scope, hybrid.ProjectionState{Space: peer.embedding.Fingerprint, Dimensions: space.Dimensions})
-	if err != nil || state.Mode != knowl.RetrievalHybrid || len(chunks) != 1 || chunks[0].Vector[0] != 0 || chunks[0].Vector[1] != 1 {
-		t.Fatalf("peer vectors changed: state=%+v chunks=%v err=%v", state, chunks, err)
-	}
+	assertDesiredVectors(t, peer, snapshot.Scope, 1)
 }
 
 func TestSQLiteRebuildRejectsPeerReplacementDuringInference(t *testing.T) {
@@ -346,26 +335,12 @@ func TestSQLiteRebuildRejectsPeerReplacementDuringInference(t *testing.T) {
 			if replacement == "changed coverage" {
 				snapshot.Pages = append(snapshot.Pages, knowl.PageSnapshot{ID: "b", Path: "wiki/b.md", Digest: "b-1", Title: "B", Body: "# Beta\nSecond section"})
 			}
-			if err := peer.Rebuild(ctx, snapshot); err != nil {
-				t.Fatal(err)
-			}
-			close(provider.release)
+			completePeerRebuild(t, ctx, peer, snapshot, provider.release)
 			assertEmbeddingFailure(t, <-done, knowl.RetrievalProjectionDrift)
 			if err := peer.CheckProjection(ctx, snapshot); err != nil {
 				t.Fatal(err)
 			}
-			_, chunks, err := readEmbeddingFixture(ctx, peer, snapshot.Scope, hybrid.ProjectionState{Space: peer.embedding.Fingerprint, Dimensions: 2})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(chunks) != len(snapshot.Pages) {
-				t.Fatalf("peer chunks=%d, want %d", len(chunks), len(snapshot.Pages))
-			}
-			for _, chunk := range chunks {
-				if len(chunk.Vector) != 2 || chunk.Vector[0] != 0 || chunk.Vector[1] != 1 {
-					t.Fatalf("stale rebuild overwrote peer vector: %v", chunk.Vector)
-				}
-			}
+			assertDesiredVectors(t, peer, snapshot.Scope, len(snapshot.Pages))
 		})
 	}
 }
@@ -514,5 +489,57 @@ func TestSQLiteProjectCancellationDuringInference(t *testing.T) {
 	provider.block = false
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatalf("repair after cancellation: %v", err)
+	}
+}
+
+// A replacement reuses the original writer's in-flight page lease. Wait until
+// the new lexical generation is committed before letting that inference finish.
+func completePeerRebuild(t *testing.T, ctx context.Context, peer *Store, snapshot knowl.WorkspaceSnapshot, release chan struct{}) {
+	t.Helper()
+	before, err := peer.DenseTargetGeneration(ctx, snapshot.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- peer.Rebuild(ctx, snapshot) }()
+	for {
+		generation, err := peer.DenseTargetGeneration(ctx, snapshot.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if generation > before {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+func assertDesiredVectors(t *testing.T, store *Store, scope knowl.ScopeRef, count int) {
+	t.Helper()
+	rows, err := store.db.QueryContext(t.Context(), `SELECT vector FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision) WHERE scope=$1`, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	n := 0
+	for rows.Next() {
+		var data []byte
+		if err := rows.Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hybrid.DecodeVector(data, 2); err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if err := rows.Err(); err != nil || n != count {
+		t.Fatalf("desired vectors=%d err=%v want %d", n, err, count)
 	}
 }

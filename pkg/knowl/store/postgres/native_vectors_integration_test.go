@@ -70,11 +70,11 @@ func TestPostgresNativeSchema(t *testing.T) {
 		if _, err := base.DownTo(ctx, 25); err == nil {
 			t.Fatal("base Down accepted still-native schema")
 		}
-		if version, err := base.GetDBVersion(ctx); err != nil || version != 26 {
+		if version, err := base.GetDBVersion(ctx); err != nil || version != 30 {
 			t.Fatalf("wrong-order version=%d err=%v", version, err)
 		}
 		optional := nativeOptionalProvider(t, dense.db)
-		if _, err := optional.Down(ctx); err != nil {
+		if _, err := optional.DownTo(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
 		nativeAssertCount(t, dense.db, `SELECT count(*) FROM pg_attribute WHERE attrelid='knowl_embedding_chunks'::regclass AND attname='vector' AND atttypid='bytea'::regtype`, 1)
@@ -128,7 +128,7 @@ func TestPostgresNativeSchema(t *testing.T) {
 		nativeAssertCount(t, store.db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=1 AND is_applied`, 1)
 		nativeAssertCount(t, store.db, `SELECT count(*) FROM pg_attribute a JOIN pg_type t ON t.oid=a.atttypid WHERE a.attrelid='knowl_embedding_chunks'::regclass AND a.attname='vector' AND t.typname='vector'`, 1)
 		nativeExec(t, store.db, `DROP TRIGGER reject_native_down ON goose_pgvector_db_version`)
-		if _, err := optional.Down(ctx); err != nil {
+		if _, err := optional.DownTo(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
 		nativeAssertCount(t, store.db, `SELECT count(*) FROM knowl_embedding_state`, 0)
@@ -216,6 +216,15 @@ func TestPostgresNativeSchema(t *testing.T) {
 		nativeAssertCount(t, store.db, `SELECT count(*) FROM knowl_embedding_state`, 1)
 		nativeAssertCount(t, store.db, `SELECT count(*) FROM goose_pgvector_db_version WHERE version_id=1`, 0)
 	})
+	t.Run("dense-revision-key-drift", func(t *testing.T) {
+		databaseDSN := nativeDatabase(t, dsn, "revision_key_drift")
+		store := nativeOpen(t, databaseDSN)
+		nativeExec(t, store.db, `CREATE EXTENSION vector`)
+		_ = nativeOpen(t, databaseDSN, nativeOptions())
+		nativeExec(t, store.db, `ALTER TABLE knowl_dense_chunks DROP CONSTRAINT knowl_dense_chunks_pkey`)
+		nativeExec(t, store.db, `ALTER TABLE knowl_dense_chunks ADD CONSTRAINT knowl_dense_chunks_pkey PRIMARY KEY(scope,space,page_id,ordinal)`)
+		nativeAssertOpenFailure(t, databaseDSN, knowl.MigrationStageValidation, nativeOptions())
+	})
 	t.Run("native-dimensions-and-schema-drift", func(t *testing.T) {
 		databaseDSN := nativeDatabase(t, dsn, "dimensions")
 		store := nativeOpen(t, databaseDSN)
@@ -280,6 +289,7 @@ func TestPostgresNativeSchema(t *testing.T) {
 			t.Fatal(dense.nativeErr)
 		}
 		nativeExec(t, store.db, `GRANT SELECT ON goose_pgvector_db_version TO native_runtime`)
+		nativeExec(t, store.db, `GRANT SELECT,INSERT,UPDATE,DELETE ON knowl_dense_chunks TO native_runtime`)
 		runtimeStore := nativeOpen(t, runtimeURL.String(), nativeOptions())
 		if runtimeStore.nativeErr != nil {
 			t.Fatal(runtimeStore.nativeErr)

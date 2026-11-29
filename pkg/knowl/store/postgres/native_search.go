@@ -28,7 +28,7 @@ const nativeVectorTypeName = "vector"
 // Materialized scalar scores retain invalid results before MAX or LIMIT can
 // hide them. PostgreSQL sorts NaN above infinity, so the finite range predicate
 // rejects it as well as either infinity.
-func (store *Store) rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, queries [][]float32, sources []knowl.SourceID, limit int) ([]denseMatch, error) {
+func (store *Store) rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, queries [][]float32, sources []knowl.SourceID, limit int, revisioned bool) ([]denseMatch, error) {
 	if len(queries) == 0 || len(queries) > hybrid.QueryChunks || limit < 1 || limit > hybrid.CandidateLimit(100) {
 		return nil, embeddingFailure(knowl.RetrievalInvalidInput)
 	}
@@ -54,10 +54,16 @@ func (store *Store) rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope know
 		filter += ` AND EXISTS(SELECT 1 FROM knowl_page_sources s WHERE s.scope=c.scope AND s.page_id=c.page_id AND s.source_id IN (` + strings.Join(placeholders, ",") + `))`
 	}
 	args = append(args, limit)
+	chunks := "knowl_embedding_chunks c"
+	digest := "c.page_digest"
+	if revisioned {
+		chunks = "knowl_dense_pages d JOIN knowl_dense_chunks c USING(scope,space,page_id,revision)"
+		digest = "d.page_digest"
+	}
 	rows, err := tx.QueryContext(ctx, `WITH queries(vector) AS (VALUES `+strings.Join(values, ",")+`),
 		scored AS MATERIALIZED (
-			SELECT c.page_id,c.page_digest,c.ordinal,c.content_hash,1-(c.vector `+operator+` q.vector) AS score
-			FROM knowl_embedding_chunks c CROSS JOIN queries q WHERE `+filter+`
+			SELECT c.page_id,`+digest+` AS page_digest,c.ordinal,c.content_hash,1-(c.vector `+operator+` q.vector) AS score
+			FROM `+chunks+` CROSS JOIN queries q WHERE `+filter+`
 		), invalid AS (
 			SELECT EXISTS(SELECT 1 FROM scored WHERE score IS NULL OR NOT (score>'-Infinity'::float8 AND score<'Infinity'::float8)) AS bad
 		), chunk_best AS (
@@ -112,7 +118,7 @@ func (store *Store) densePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.Sc
 		err = embeddingFailure(published.State.Reason)
 	}
 	if err == nil {
-		matches, err = store.rankDensePagesTx(ctx, tx, scope, store.embedding.Fingerprint, queries, sources, limit)
+		matches, err = store.rankDensePagesTx(ctx, tx, scope, store.embedding.Fingerprint, queries, sources, limit, published.Revisioned)
 	}
 	if err != nil {
 		if denseTransactionFailed(ctx, err) {

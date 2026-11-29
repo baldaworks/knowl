@@ -17,9 +17,13 @@ type EmbeddingProvider interface {
 // EmbeddingOptions configures one immutable store lifetime. Zero disables
 // embeddings; HTTP endpoint/credentials belong to the provider, not the index.
 type EmbeddingOptions struct {
-	Provider      EmbeddingProvider
-	Space         EmbeddingSpace
-	FailurePolicy EmbeddingFailurePolicy
+	// WakeProjection notifies a host reconciler after a committed lexical snapshot.
+	WakeProjection func(knowl.ScopeRef)
+	// RetryProjection requests a canonical reread when a committed edit could not be projected.
+	RetryProjection func(knowl.ScopeRef)
+	Provider        EmbeddingProvider
+	Space           EmbeddingSpace
+	FailurePolicy   EmbeddingFailurePolicy
 	// RebuildTimeout is an operational budget, not part of model-space identity.
 	RebuildTimeout time.Duration
 }

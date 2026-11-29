@@ -26,7 +26,7 @@ func TestStaleDenseEvidenceFollowsFailurePolicy(t *testing.T) {
 			if err := store.Rebuild(t.Context(), snap); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_embedding_chunks SET content_hash=? WHERE scope=? AND page_id=?`, strings.Repeat("f", 64), snap.Scope, "a-dense"); err != nil {
+			if _, err := store.db.ExecContext(t.Context(), `UPDATE knowl_dense_chunks SET content_hash=? WHERE scope=? AND page_id=?`, strings.Repeat("f", 64), snap.Scope, "a-dense"); err != nil {
 				t.Fatal(err)
 			}
 			refs, report, err := store.SearchWithReport(t.Context(), snap.Scope, "paraphrasedneedle", knowl.ReadLimits{Pages: 2, Characters: 80}, nil)

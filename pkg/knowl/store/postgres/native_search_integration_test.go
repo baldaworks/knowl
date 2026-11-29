@@ -58,7 +58,7 @@ func TestPostgresNativeSearch(t *testing.T) {
 	t.Run("sources-scope-and-corruption", func(t *testing.T) { runNativeSearchFilters(t, store) })
 	t.Run("invalid-score-outside-page-limit", func(t *testing.T) { runNativeSearchInvalidScores(t, store) })
 	t.Run("attacker-search-path", func(t *testing.T) { runNativeSearchTrust(t, store, dsn) })
-	t.Run("lexical-snippet-preference", func(t *testing.T) {
+	t.Run("dual-channel-evidence-rejects-invalid-hash", func(t *testing.T) {
 		snapshot := nativeSearchSnapshot([]knowl.PageSnapshot{{ID: "snippet", Path: "wiki/snippet.md", Digest: "snippet", Body: "Original lexicalneedle evidence"}})
 		if err := store.Rebuild(t.Context(), snapshot); err != nil {
 			t.Fatal(err)
@@ -68,12 +68,12 @@ func TestPostgresNativeSearch(t *testing.T) {
 		if err != nil || len(lexical) != 1 {
 			t.Fatalf("lexical=%v err=%v", lexical, err)
 		}
-		// The valid hash shape passes whole-scope validation but could not
-		// reconstruct dense evidence; the lexical channel owns this snippet.
-		nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET content_hash=repeat('f',64) WHERE scope=$1`, snapshot.Scope)
+		// Valid hash shape alone cannot authenticate the winning passage.
+		nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET content_hash=repeat('f',64) WHERE scope=$1`, snapshot.Scope)
 		refs, report, err := store.SearchWithReport(t.Context(), snapshot.Scope, nativeSearchLexicalNeedle, limits, nil)
-		if err != nil || len(refs) != 1 || refs[0].Snippet != lexical[0].Snippet || report.Effective != knowl.RetrievalHybrid || report.LexicalCandidates != 1 || report.VectorCandidates != 1 {
-			t.Fatalf("refs=%v report=%+v err=%v", refs, report, err)
+		assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
+		if len(refs) != 0 || report.Effective != knowl.RetrievalFailed || report.Reason != knowl.RetrievalProjectionDrift || report.LexicalCandidates != 1 || report.VectorCandidates != 1 {
+			t.Fatalf("unauthenticated dual-channel result: refs=%v report=%+v", refs, report)
 		}
 	})
 	t.Run("cosine-reversal-original-evidence", func(t *testing.T) {
@@ -84,8 +84,8 @@ func TestPostgresNativeSearch(t *testing.T) {
 		if err := store.Rebuild(t.Context(), snapshot); err != nil {
 			t.Fatal(err)
 		}
-		nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector='[1,0.01]' WHERE page_id='A'`)
-		nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector='[0.9998,0]' WHERE page_id='B'`)
+		nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector='[1,0.01]' WHERE page_id='A'`)
+		nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector='[0.9998,0]' WHERE page_id='B'`)
 		refs, report, err := store.SearchWithReport(t.Context(), snapshot.Scope, nativeSearchNeedle, knowl.ReadLimits{Pages: 2, Characters: 100}, nil)
 		if err != nil || len(refs) != 2 || refs[0].ID != "B" || refs[1].ID != "A" || report.ScannedChunks != 2 || report.VectorCandidates != 2 {
 			t.Fatalf("refs=%+v report=%+v err=%v", refs, report, err)
@@ -113,8 +113,8 @@ func runNativeSearchInvalidScores(t *testing.T, store *Store) {
 				t.Fatal(err)
 			}
 			// Deliberately bypass validation to exercise the native score guard itself.
-			nativeValidationExec(t, tx, `UPDATE knowl_embedding_chunks SET vector=$1 WHERE scope=$2 AND page_id=$3`, vector, snapshot.Scope, id)
-			_, err = store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1)
+			nativeValidationExec(t, tx, `UPDATE knowl_dense_chunks SET vector=$1 WHERE scope=$2 AND page_id=$3`, vector, snapshot.Scope, id)
+			_, err = store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1, true)
 			_ = tx.Rollback()
 			assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
 		}
@@ -129,8 +129,8 @@ func runNativeSearchInvalidScores(t *testing.T, store *Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		nativeValidationExec(t, tx, `UPDATE knowl_embedding_chunks SET vector='[0,0]' WHERE scope=$1 AND page_id='bad'`, snapshot.Scope)
-		_, err = store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1)
+		nativeValidationExec(t, tx, `UPDATE knowl_dense_chunks SET vector='[0,0]' WHERE scope=$1 AND page_id='bad'`, snapshot.Scope)
+		_, err = store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}, {0, 1}}, nil, 1, true)
 		_ = tx.Rollback()
 		assertEmbeddingFailure(t, err, knowl.RetrievalProjectionDrift)
 	}
@@ -138,6 +138,7 @@ func runNativeSearchInvalidScores(t *testing.T, store *Store) {
 
 func runNativeSearchTrust(t *testing.T, store *Store, dsn string) {
 	snapshot := nativeSearchSnapshot([]knowl.PageSnapshot{{ID: "A", Path: "wiki/A.md", Digest: "A", Body: "First evidence"}, {ID: "a", Path: nativeSearchPathA, Digest: "a", Body: "Second evidence"}})
+	snapshot.Scope = "native-search-trust"
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func runNativeSearchTrust(t *testing.T, store *Store, dsn string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	matches, err := store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}}, nil, 2)
+	matches, err := store.rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, [][]float32{{1, 0}}, nil, 2, true)
 	if err != nil || len(matches) != 2 || matches[0].Score != 1 || matches[1].Score != 1 {
 		t.Fatalf("trusted native scores=%v err=%v", matches, err)
 	}
@@ -188,9 +189,9 @@ func runNativeSearchCrowding(t *testing.T, store *Store, dsn string) {
 		if err := store.Rebuild(t.Context(), snapshot); err != nil {
 			t.Fatal(err)
 		}
-		nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector='[0.6,0.8]' WHERE scope=$1 AND page_id<>'crowd'`, snapshot.Scope)
+		nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector='[0.6,0.8]' WHERE scope=$1 AND page_id<>'crowd'`, snapshot.Scope)
 		var count int
-		if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM knowl_embedding_chunks WHERE scope=$1`, snapshot.Scope).Scan(&count); err != nil {
+		if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM knowl_dense_chunks JOIN knowl_dense_pages USING(scope,space,page_id,revision) WHERE scope=$1`, snapshot.Scope).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		config, err := pgx.ParseConfig(dsn)
@@ -240,7 +241,7 @@ func runNativeSearchWindows(t *testing.T, store *Store) {
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector='[0,1]' WHERE scope=$1`, snapshot.Scope)
+	nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector='[0,1]' WHERE scope=$1`, snapshot.Scope)
 	p := &nativeSearchWindowProvider{}
 	original := store.embedding.Provider
 	store.embedding.Provider = p
@@ -256,7 +257,7 @@ func runNativeSearchWindows(t *testing.T, store *Store) {
 	}
 	// Native close unequal negative scores must keep their exact native order.
 	store.embedding.Provider = original
-	nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector=CASE page_id WHEN 'A' THEN '[-0.6,0.8]'::"vector extension".vector WHEN 'a' THEN '[-0.60001,0.7999925]'::"vector extension".vector ELSE '[-1,0]'::"vector extension".vector END WHERE scope=$1`, snapshot.Scope)
+	nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector=CASE page_id WHEN 'A' THEN '[-0.6,0.8]'::"vector extension".vector WHEN 'a' THEN '[-0.60001,0.7999925]'::"vector extension".vector ELSE '[-1,0]'::"vector extension".vector END WHERE scope=$1`, snapshot.Scope)
 	refs, _, err = store.SearchWithReport(t.Context(), snapshot.Scope, nativeSearchNeedle, knowl.ReadLimits{Pages: 3}, nil)
 	if err != nil || len(refs) != 3 || refs[0].ID != "A" || refs[1].ID != "a" || refs[2].ID != "z" {
 		t.Fatalf("negative close refs=%v err=%v", refs, err)
@@ -271,7 +272,7 @@ func runNativeSearchFilters(t *testing.T, store *Store) {
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)
 	}
-	nativeExec(t, store.db, `UPDATE knowl_embedding_chunks SET vector='[-1,0]' WHERE scope=$1 AND page_id='selected'`, snapshot.Scope)
+	nativeExec(t, store.db, `UPDATE knowl_dense_chunks SET vector='[-1,0]' WHERE scope=$1 AND page_id='selected'`, snapshot.Scope)
 	foreign := snapshot
 	foreign.Scope = "foreign-native-search"
 	if err := store.Rebuild(t.Context(), foreign); err != nil {
@@ -287,7 +288,7 @@ func runNativeSearchFilters(t *testing.T, store *Store) {
 			t.Fatalf("source=%s refs=%v report=%+v err=%v", source, refs, report, err)
 		}
 	}
-	for _, mutation := range []string{`UPDATE knowl_embedding_state SET snapshot_digest=repeat('f',64) WHERE scope='native-search'`} {
+	for _, mutation := range []string{`UPDATE knowl_dense_targets SET snapshot_digest=repeat('f',64) WHERE scope='native-search'`} {
 		if err := store.Rebuild(t.Context(), snapshot); err != nil {
 			t.Fatal(err)
 		}
@@ -336,8 +337,8 @@ func runNativeSearchRecovery(t *testing.T, owner *Store, dsn string) {
 		t.Fatalf("preflight=%v", store.nativeErr)
 	}
 	// Revoke only after Open: the statement really aborts the query transaction.
-	nativeExec(t, owner.db, `REVOKE SELECT ON knowl_embedding_state FROM search_runtime`)
-	defer nativeExec(t, owner.db, `GRANT SELECT ON knowl_embedding_state TO search_runtime`)
+	nativeExec(t, owner.db, `REVOKE SELECT ON knowl_dense_targets FROM search_runtime`)
+	defer nativeExec(t, owner.db, `GRANT SELECT ON knowl_dense_targets TO search_runtime`)
 	for _, strict := range []bool{false, true} {
 		store.embedding.FailurePolicy = app.EmbeddingFallbackLexical
 		if strict {
@@ -352,7 +353,7 @@ func runNativeSearchRecovery(t *testing.T, owner *Store, dsn string) {
 			t.Fatalf("refs=%v ids=%v report=%+v context=%+v errors=%v/%v", refs, ids, report, contextReport, searchErr, contextErr)
 		}
 	}
-	nativeExec(t, owner.db, `GRANT SELECT ON knowl_embedding_state TO search_runtime`)
+	nativeExec(t, owner.db, `GRANT SELECT ON knowl_dense_targets TO search_runtime`)
 	// Use the real extension-owned operator function with a disposable fault body.
 	nativeExec(t, owner.db, `CREATE OR REPLACE FUNCTION "vector extension".cosine_distance("vector extension".vector,"vector extension".vector) RETURNS float8 LANGUAGE plpgsql IMMUTABLE STRICT AS $$ BEGIN RAISE EXCEPTION 'secret DSN vector SQL' USING ERRCODE='P0001'; END $$`)
 	store.embedding.FailurePolicy = app.EmbeddingFallbackLexical
@@ -403,7 +404,7 @@ func runNativeSearchRecovery(t *testing.T, owner *Store, dsn string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	nativeValidationExec(t, tx, `LOCK TABLE knowl_embedding_chunks IN ACCESS EXCLUSIVE MODE`)
+	nativeValidationExec(t, tx, `LOCK TABLE knowl_dense_chunks IN ACCESS EXCLUSIVE MODE`)
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	_, report, _, err = store.SelectContextWithDiagnostics(ctx, snapshot.Scope, knowl.SourceSummary{Title: nativeSearchLexicalNeedle}, knowl.ReadLimits{Pages: 3})

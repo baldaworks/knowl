@@ -28,7 +28,7 @@ const (
 	MaxCoverageBytes     = 1 << 20
 	MaxProjectionBytes   = 64 << 20
 	MaxSemanticBytes     = 4 << 20
-	PreprocessingVersion = "semantic-nfc-v4-wiki-paths-structured-sections-blocks-query4"
+	PreprocessingVersion = "semantic-nfc-v5-bounded-page-context-query4"
 )
 
 // PreparedText contains bounded model inputs and explicit omitted coverage.

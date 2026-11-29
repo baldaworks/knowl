@@ -22,8 +22,7 @@ func (provider *budgetEmbeddings) Embed(ctx context.Context, inputs []string) ([
 	return vectors, nil
 }
 
-// RunHybridOperationalTimeouts verifies that store-level rebuild and publication
-// wrappers do not silently truncate a configured complete-build budget.
+// RunHybridOperationalTimeouts checks bounded model turns within a larger synchronous caller budget.
 func RunHybridOperationalTimeouts(t *testing.T, factory HybridFactory) {
 	t.Helper()
 	provider := &budgetEmbeddings{}
@@ -48,8 +47,8 @@ func RunHybridOperationalTimeouts(t *testing.T, factory HybridFactory) {
 		t.Fatalf("inference calls=%d", len(provider.remaining))
 	}
 	for _, remaining := range provider.remaining {
-		if remaining < 59*time.Minute || remaining > time.Hour {
-			t.Fatalf("store truncated complete-build budget: %v", remaining)
+		if remaining <= 0 || remaining > time.Minute {
+			t.Fatalf("invalid per-batch provider budget: %v", remaining)
 		}
 	}
 	if err := index.CheckProjection(t.Context(), snapshot); err != nil {

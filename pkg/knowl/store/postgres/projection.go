@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/dense"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/hybrid"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/lexical"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/projectionmeta"
@@ -22,11 +23,7 @@ func (store *Store) Project(ctx context.Context, commit knowl.ContentCommit) err
 	return store.project(ctx, commit.Snapshot)
 }
 
-func (store *Store) rebuildLexicalIfCurrent(ctx context.Context, snapshot knowl.WorkspaceSnapshot, observed lexicalObservation, published *lexicalObservation) error {
-	return store.rebuildLexicalChecked(ctx, snapshot, &observed, published)
-}
-
-func (store *Store) rebuildLexicalChecked(ctx context.Context, snapshot knowl.WorkspaceSnapshot, observed, published *lexicalObservation) error {
+func (store *Store) writeDenseTarget(ctx context.Context, snapshot knowl.WorkspaceSnapshot, observed, published *lexicalObservation, generation *int64, audit bool) error {
 	if err := validateScope(snapshot.Scope); err != nil {
 		return err
 	}
@@ -152,6 +149,14 @@ func (store *Store) rebuildLexicalChecked(ctx context.Context, snapshot knowl.Wo
 			string(sourceRefs), sourceID, sourceDocument, string(encodedDocuments), values.Format, nullableJSON(values.Metadata), updatedAt.UTC(), encoded.Title, encoded.Tags, encoded.Description, encoded.Body, string(encodedPaths)); err != nil {
 			return fmt.Errorf("project page %q: %w", page.Path, err)
 		}
+		if err := dense.RecordDesiredPage(ctx, tx, store.embedding, snapshot.Scope, page, values, wikiPaths); err != nil {
+			return err
+		}
+		if audit && store.embedding != nil {
+			if err := dense.AuditPage(ctx, tx, store.embedding, snapshot.Scope, page, values, wikiPaths, true); err != nil {
+				return err
+			}
+		}
 		for _, document := range documents {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO knowl_page_sources (scope, page_id, source_id, document_id, revision, uri) VALUES ($1, $2, $3, $4, $5, $6)`, snapshot.Scope, page.ID, document.SourceID, document.DocumentID, document.Revision, document.URI); err != nil {
 				return fmt.Errorf("project page source %q: %w", page.Path, err)
@@ -174,6 +179,15 @@ func (store *Store) rebuildLexicalChecked(ctx context.Context, snapshot knowl.Wo
 		}
 		projectedLinks++
 	}
+	digest := snapshotDigest(snapshot)
+	if err := dense.RecordDesiredSnapshot(ctx, tx, store.embedding, snapshot.Scope, digest); err != nil {
+		return fmt.Errorf("record dense target: %w", err)
+	}
+	if audit && store.embedding != nil {
+		if err := dense.RetryFailed(ctx, tx, snapshot.Scope, store.embedding.Fingerprint); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO knowl_projection_state (
 			scope, schema_digest, snapshot_digest, page_count, link_count, ready_at
@@ -184,7 +198,7 @@ func (store *Store) rebuildLexicalChecked(ctx context.Context, snapshot knowl.Wo
 			page_count = EXCLUDED.page_count,
 			link_count = EXCLUDED.link_count,
 			ready_at = EXCLUDED.ready_at`,
-		snapshot.Scope, snapshot.SchemaDigest, snapshotDigest(snapshot),
+		snapshot.Scope, snapshot.SchemaDigest, digest,
 		len(semanticPages), projectedLinks, now); err != nil {
 		return fmt.Errorf("record projection readiness: %w", err)
 	}
@@ -192,6 +206,11 @@ func (store *Store) rebuildLexicalChecked(ctx context.Context, snapshot knowl.Wo
 	if published != nil {
 		identity.exists = true
 		if err := tx.QueryRowContext(ctx, `SELECT snapshot_digest,xmin::text FROM knowl_projection_state WHERE scope=$1`, snapshot.Scope).Scan(&identity.digest, &identity.version); err != nil {
+			return err
+		}
+	}
+	if generation != nil && store.embedding != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT generation FROM knowl_dense_targets WHERE scope=$1`, snapshot.Scope).Scan(generation); err != nil {
 			return err
 		}
 	}

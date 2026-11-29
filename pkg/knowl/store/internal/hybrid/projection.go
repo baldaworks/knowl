@@ -183,7 +183,7 @@ func ValidateProjection(ctx context.Context, state ProjectionState, chunks []Chu
 			return failure(knowl.RetrievalProjectionDrift)
 		}
 		ordinals[chunk.PageID][chunk.Ordinal] = struct{}{}
-		if err := validateVector(chunk.Vector, state.Dimensions); err != nil {
+		if err := ValidateVector(chunk.Vector, state.Dimensions); err != nil {
 			return err
 		}
 	}

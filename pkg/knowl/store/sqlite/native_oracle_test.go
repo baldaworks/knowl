@@ -29,7 +29,7 @@ func TestSQLiteNativeExhaustiveOracle(t *testing.T) {
 				ordinal int
 			}
 			vectors := map[key][]float32{}
-			rows, err := store.db.QueryContext(t.Context(), "SELECT page_id,ordinal FROM knowl_embedding_chunks WHERE scope=?", snapshot.Scope)
+			rows, err := store.db.QueryContext(t.Context(), "SELECT page_id,ordinal FROM knowl_dense_chunks WHERE scope=?", snapshot.Scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +52,7 @@ func TestSQLiteNativeExhaustiveOracle(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_embedding_chunks SET vector=? WHERE scope=? AND page_id=? AND ordinal=?", encoded, snapshot.Scope, k.id, k.ordinal); err != nil {
+				if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_dense_chunks SET vector=? WHERE scope=? AND page_id=? AND ordinal=?", encoded, snapshot.Scope, k.id, k.ordinal); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -117,7 +117,7 @@ func TestSQLiteNativeExhaustiveOracle(t *testing.T) {
 						}
 						// No GROUP BY, ORDER BY, LIMIT, production SQL builder or source join:
 						// enumerate every stored chunk, then apply fixture membership in Go.
-						rows, err := tx.QueryContext(t.Context(), "SELECT page_id,ordinal,1-vec_distance_cosine(vector,?) FROM knowl_embedding_chunks WHERE scope=?", encoded, snapshot.Scope)
+						rows, err := tx.QueryContext(t.Context(), "SELECT page_id,ordinal,1-vec_distance_cosine(vector,?) FROM knowl_dense_chunks WHERE scope=?", encoded, snapshot.Scope)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -144,7 +144,7 @@ func TestSQLiteNativeExhaustiveOracle(t *testing.T) {
 					}
 					for _, limit := range []int{1, 5, 20, 100} {
 						want := searchtest.NativeWinners(scores, limit)
-						matches, err := rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, tc.queries, tc.sources, limit)
+						matches, err := rankDensePagesTx(t.Context(), tx, snapshot.Scope, store.embedding.Fingerprint, tc.queries, tc.sources, limit, true)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -196,7 +196,7 @@ func TestSQLiteNativeNumericalOracleDimensions(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stored []byte
-			if err := store.db.QueryRowContext(t.Context(), "SELECT vector FROM knowl_embedding_chunks WHERE scope=?", snapshot.Scope).Scan(&stored); err != nil {
+			if err := store.db.QueryRowContext(t.Context(), "SELECT vector FROM knowl_dense_chunks WHERE scope=?", snapshot.Scope).Scan(&stored); err != nil {
 				t.Fatal(err)
 			}
 			decoded, err := hybrid.DecodeVector(stored, dimensions)
@@ -218,7 +218,7 @@ func TestSQLiteNativeNumericalOracleDimensions(t *testing.T) {
 					t.Fatal(err)
 				}
 				var score float64
-				if err := store.db.QueryRowContext(t.Context(), "SELECT 1-vec_distance_cosine(vector,?) FROM knowl_embedding_chunks WHERE scope=?", encoded, snapshot.Scope).Scan(&score); err != nil {
+				if err := store.db.QueryRowContext(t.Context(), "SELECT 1-vec_distance_cosine(vector,?) FROM knowl_dense_chunks WHERE scope=?", encoded, snapshot.Scope).Scan(&score); err != nil {
 					t.Fatal(err)
 				}
 				maxError = math.Max(maxError, searchtest.CheckNativeCosine(t, vector, query, score))

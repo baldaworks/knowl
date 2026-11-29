@@ -25,6 +25,7 @@ import (
 )
 
 type composedRuntime struct {
+	dense               *denseScheduler
 	config              Config
 	workspace           *contentfs.Workspace
 	workspaces          *ScopeWorkspaceResolver
@@ -52,7 +53,7 @@ type composedRuntime struct {
 	handler             http.Handler
 }
 
-// New composes and preflights a host. Recovery, migrations, and projection readiness complete before return.
+// New composes and preflights a host. Recovery and lexical projection finish before the background dense worker starts.
 func New(ctx context.Context, options Options) (*Host, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -83,6 +84,9 @@ func New(ctx context.Context, options Options) (*Host, error) {
 			_ = runtime.closer.Close()
 		}
 		return nil, err
+	}
+	if host.dense != nil {
+		host.dense.start()
 	}
 	return host, nil
 }
@@ -120,9 +124,32 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 		return composedRuntime{}, err
 	}
 	runtime.workspace = defaultWorkspace.Workspace
-	store, err := openStore(ctx, config)
+	var signal, retry func(domain.ScopeRef)
+	if config.Embeddings.Enabled {
+		runtime.dense = &denseScheduler{
+			snapshot: runtime.content.Snapshot,
+			dirty:    make(map[domain.ScopeRef]uint64),
+			wake:     make(chan domain.ScopeRef, max(1, len(runtime.workspaces.ordered))),
+			strict:   config.Embeddings.FailurePolicy == app.EmbeddingStrict,
+			timeout:  config.Timeouts.ProjectionRebuild,
+		}
+		for _, resolved := range runtime.workspaces.ordered {
+			runtime.dense.scopes = append(runtime.dense.scopes, resolved.Ref)
+		}
+		signal = runtime.dense.signal
+		retry = runtime.dense.retry
+	}
+	store, err := openStoreWithWake(ctx, config, signal, retry)
 	if err != nil {
 		return composedRuntime{}, err
+	}
+	runtime.closer = store.closer
+	if runtime.dense != nil {
+		projector, ok := store.index.(durableProjector)
+		if !ok {
+			return composedRuntime{}, fmt.Errorf("store lacks durable dense projection")
+		}
+		runtime.dense.index = projector
 	}
 	runtime.operations = store.operations
 	runtime.index = store.index
@@ -142,7 +169,7 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 		retirementCommitter.byScope[resolved.Ref] = committer
 	}
 	runtime.retirementCommitter = retirementCommitter
-	runtime.closer = store.closer
+
 	for _, scope := range config.scopeRegistry.All() {
 		if scope.Disabled {
 			continue
@@ -157,7 +184,7 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 		}
 	}
 	maintainer := slots.all[0].maintainer
-	runtime.service, runtime.query, runtime.lint, err = composeServices(ctx, config, maintenance, runtime.operations, runtime.index, store.checker, maintainer, slots)
+	runtime.service, runtime.query, runtime.lint, err = composeServices(ctx, config, maintenance, runtime.operations, runtime.index, store.checker, maintainer, slots, runtime.dense)
 	if err != nil {
 		return composedRuntime{}, err
 	}
@@ -315,6 +342,7 @@ func composeServices(
 	checker projectionChecker,
 	maintainer app.Maintainer,
 	slots *executionSlots,
+	dense *denseScheduler,
 ) (*app.IngestService, *app.QueryService, *app.LintService, error) {
 	ingestOptions := hostIngestOptions(config)
 	service, err := app.NewIngestService(workspace, operations, index, maintainer, ingestOptions)
@@ -339,7 +367,13 @@ func composeServices(
 		if snapshotErr != nil {
 			return nil, nil, nil, fmt.Errorf("snapshot scope %q workspace: %w", scope.Name, snapshotErr)
 		}
-		if projectionErr := ensureProjection(ctx, index, checker, snapshot); projectionErr != nil {
+		var projectionErr error
+		if dense != nil {
+			projectionErr = dense.index.PrepareDenseTarget(ctx, snapshot)
+		} else {
+			projectionErr = ensureProjection(ctx, index, checker, snapshot)
+		}
+		if projectionErr != nil {
 			return nil, nil, nil, fmt.Errorf("prepare scope %q projection: %w", scope.Name, projectionErr)
 		}
 	}
@@ -397,6 +431,7 @@ func newHost(runtime composedRuntime) (*Host, error) {
 		sources:             cloneSources(runtime.sources),
 		sourceByID:          sourceIndex(runtime.sources),
 		sourceJobs:          sourceJobs,
+		dense:               runtime.dense,
 		startGate:           make(chan struct{}, 1),
 		stopGate:            make(chan struct{}, 1),
 		scheduler:           runtime.scheduler,

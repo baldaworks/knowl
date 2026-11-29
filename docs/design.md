@@ -255,56 +255,54 @@ prefixes are applied once. Private lexical tokens, paths and provenance do not
 enter the model. Complete source and factual-page authority in maintenance stays
 unchanged; semantic chunks are only a retrieval projection.
 
-Network inference runs outside SQL locks and transactions. A rebuild commits
-lexical state first, invalidates dense readiness, then publishes the complete
-bounded vector projection only if its canonical snapshot still matches. SQLite
-keeps portable little-endian float32 BLOBs; PostgreSQL's optional SQL stream uses
-the extension-owned unbounded vector type, retaining the scoped advisory lock
-for lexical replacement/publication. Base SQL migration 26 invalidates legacy derived dense
-state and adds native format; optional PG SQL migration 1 follows extension-free base Up
-under a separate standard Goose history. All new schema transitions are SQL;
-normal Goose-on-Open and historical Go migration 19 stay supported. Optional Down precedes
-base Down. See [operator recovery](postgres.md), especially existing empty-history
-corruption, which is never automatically bootstrapped or repaired.
+A canonical commit publishes lexical rows and its desired dense page revisions
+in the same database transaction. A desired revision binds the semantic page
+fields and ordered wiki locations to a model and encoder version. The citation
+digest is recorded separately so a provenance-only edit can retain vectors.
+A host worker wakes on commit, startup and a periodic poll. It takes turns
+across scopes, claims one current page revision, encodes up to 16 inputs,
+and runs inference outside the transaction. A checked checkpoint advances the
+ordinal only while that revision and claim still match. Changed sections reuse
+verified matching passage inputs in the same page and model space.
 
-Knowl owns supported SQL writes. Publication, reuse and recovery fully validate
-coverage, vectors, model space and budgets before atomic ready publication;
-lexical page changes invalidate incompatible readiness. Enabled reads admit
-existing scalar ready/snapshot/model state without coverage or full-vector
-audits, and retain lexical candidates, filters and consumed original evidence
-in one consistent read transaction. Detecting arbitrary out-of-band corruption
-in nonselected rows on each read is outside this trust boundary. SQL aggregates
-all eligible native scores to page winners before
-limiting candidates. Equal native scores choose lowest chunk ordinal and then
-bytewise page identity; close unequal scores retain native order, not a production
-epsilon. Old Go near-unit dot/backends may return different ordering/evidence.
-Each channel keeps
-`min(100, max(20, 4*k))` candidates; equal-weight RRF uses ranks starting at one
-and constant 60, deduplicating pages per channel and breaking ties by page ID.
-The fused relevance seeds feed the existing neighbor/root/recent context policy.
-Lexical-only mode retains native ordering and snippets. A page found by both
-channels retains its lexical snippet; a dense-only result uses original text
-from its winning chunk, verified against the indexed page digest and chunk hash.
-Results retain original evidence and citations; semantic similarity does not
-establish factual agreement.
+Publication compares the scope generation, lexical snapshot, source digests,
+complete revisions, dimensions and contiguous chunk counts. A single committed
+update makes the result queryable. Each reader pins lexical candidates, vector
+winners, source filters and supporting original text in the same database
+snapshot. Unreachable revisions are collected in bounded batches, retaining
+in-flight claims and reusable work while a replacement is incomplete. For a
+ready idle scope the collection check is a primary-key read.
 
-Zero stored-vector transfer is not a speed promise: the
-[actual comparison](testing/native-vectors.md) records mixed current latency
-results alongside original material regressions and lower Go allocation volume.
-Full validation remains mandatory for publication/reuse/recovery, while ordinary
-reads admit existing scalar state. Separately labeled isolated 100000-chunk kernels omit both
-sides' production integrity/caps and cannot establish supported capacity.
+SQLite keeps little-endian float32 BLOBs. PostgreSQL stores native pgvector
+values. Base Goose migration 30 introduces desired membership and revision
+progress on both backends. Optional PostgreSQL migration 2 introduces native
+revision chunks. Base migrations remain extension-free on PostgreSQL.
+[Operator recovery](postgres.md) documents extension and migration ownership.
 
-Projection capacity is 8,192 chunks, 1 MiB of coverage metadata and 64 MiB in
-total per scope. Ready state records a fully validated complete projection;
-publication rejects incompatible, incomplete or over-capacity staged data.
-Reads reject incompatible readiness/snapshot/model state or invalid consumed evidence.
-`failure_policy: lexical` returns
-explicit degraded lexical results for classified embedding failures; `strict`
-returns a typed failure. Invalid input and caller cancellation never become
-successful fallback. Queries do not rebuild the projection. Startup retries a
-current degraded projection once; operators can restart after repairing the
-service or invoke the embedded `RebuildProjection` function.
+SQL calculates the maximum native cosine over each eligible page's chunks
+and query windows. Equal scores select the lowest winning ordinal, followed
+by bytewise page ID. Each channel supplies `min(100, max(20, 4*k))` candidates.
+Equal-weight reciprocal rank fusion uses ranks starting at one and constant
+60, deduplicating pages and breaking ties by page ID. Fused seeds feed the
+existing neighbor/root/recent context policy. A dense candidate, including a
+page also matched lexically, uses its winning original passage. A lexical-only
+candidate keeps its lexical excerpt. Both carry canonical source provenance.
+
+Dataset growth determines storage and the time to finish a scope. Individual
+page, request, response and transaction bounds control the worker. There is no
+operator-selected scope capacity. Full canonical snapshot and lexical
+replacement costs still scale with scope size, as does the database's exact
+cosine scan. The public API exposes the mode of the individual query.
+
+Under lexical policy an incomplete projection serves lexical results with a
+classified reason. Strict policy withholds readiness until the complete current
+scope can serve hybrid retrieval. The worker retries transient provider and
+storage failures, releases cancelled claims, and resumes persisted work on
+restart. If a canonical change survived a failed lexical transaction, the host
+re-reads that scope under a database generation fence. A terminal invalid page
+awaits a changed revision. Queries perform no index builds. Explicit rebuilds
+audit stored vectors before reuse and run the same bounded worker under the
+caller deadline. [Search and recovery](search.md#coverage-limits-and-recovery)
 
 Go Query/Ingest results expose a per-call `RetrievalReport`. Maintenance persists
 a bounded report before maintainer inference, including failed selection, under
@@ -315,8 +313,8 @@ full safe retrieval report and its producing attempt.
 
 A model-space fingerprint binds model, immutable revision, dimensions, prefixes,
 preprocessing and normalization. Source-maintenance-v6 additionally binds fusion,
-candidate/capacity and failure policy. Addresses, credentials and CPU settings do
-not identify the output policy. Changing the space requires a complete rebuild.
+candidate, indexing and failure policy. Addresses, credentials and CPU settings do
+not identify the output policy. Changing the space creates a new desired target automatically.
 Genuine historical staged recovery publishes lexical state without new
 inference; dense repair runs separately. Old unplanned generations reject before
 embedding or maintainer calls. See [configuration and recovery](search.md#coverage-limits-and-recovery)
