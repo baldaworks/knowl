@@ -780,19 +780,30 @@ func (store *schedulerStore) ResumeReady(_ context.Context, scope domain.ScopeRe
 	return ids, nil
 }
 
-func (store *schedulerStore) ClaimReady(_ context.Context, scope domain.ScopeRef, lease domain.WorkLease) (domain.WorkClaim, error) {
+func (store *schedulerStore) ClaimReadyOrdered(_ context.Context, scope domain.ScopeRef, lease domain.WorkLease, retirementLast bool) (domain.WorkClaim, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	store.claimCalls++
-	for index, claim := range store.claims {
+	best := -1
+	for i, claim := range store.claims {
 		if schedulerClaimScope(claim) != scope {
 			continue
 		}
-		store.claims = append(store.claims[:index], store.claims[index+1:]...)
-		claim.Lease = lease
-		return claim, nil
+		if best < 0 {
+			best = i
+		}
+		if !retirementLast || claim.Descriptor.Kind != domain.WorkSourceRetirementPage {
+			best = i
+			break
+		}
 	}
-	return domain.WorkClaim{}, app.ErrNoReadyOperation
+	if best < 0 {
+		return domain.WorkClaim{}, app.ErrNoReadyOperation
+	}
+	claim := store.claims[best]
+	store.claims = append(store.claims[:best], store.claims[best+1:]...)
+	claim.Lease = lease
+	return claim, nil
 }
 
 func (store *schedulerStore) Execution(_ context.Context, scope domain.ScopeRef, id domain.OperationID) (domain.ExecutionDescriptor, error) {

@@ -86,6 +86,7 @@ func (submission IngestSubmission) NeedsExecution() bool { return submission.new
 // AcceptedMaintenanceRequest identifies one configured textual source revision
 // that has already been accepted into immutable raw storage.
 type AcceptedMaintenanceRequest struct {
+	Priority                    knowl.SourcePriority `json:"-"`
 	Source                      knowl.AcceptedSource `json:"source"`
 	SourceDocument              knowl.SourceDocument `json:"source_document"`
 	ContentType                 string               `json:"content_type"`
@@ -279,7 +280,7 @@ func (service *IngestService) ReserveAccepted(ctx context.Context, request Accep
 			return decision, nil
 		}
 	}
-	submission, err := service.submitAcceptedWithSchema(readCtx, accepted, schema, generation)
+	submission, err := service.submitAcceptedWithSchema(readCtx, accepted, schema, generation, request.Priority)
 	if err != nil {
 		return MaintenanceReservation{}, err
 	}
@@ -304,12 +305,13 @@ func (service *IngestService) submitAccepted(ctx context.Context, accepted knowl
 	if err != nil {
 		return IngestSubmission{}, err
 	}
-	return service.submitAcceptedWithSchema(readCtx, accepted, schema, generation)
+	return service.submitAcceptedWithSchema(readCtx, accepted, schema, generation, knowl.SourcePriorityNormal)
 }
 
-func (service *IngestService) submitAcceptedWithSchema(ctx context.Context, accepted knowl.AcceptedSource, schema knowl.SchemaDocument, generation string) (IngestSubmission, error) {
+func (service *IngestService) submitAcceptedWithSchema(ctx context.Context, accepted knowl.AcceptedSource, schema knowl.SchemaDocument, generation string, priority knowl.SourcePriority) (IngestSubmission, error) {
 	key := knowl.OperationKey{Scope: accepted.Scope, Source: accepted.Source, Version: accepted.Version, MaintenanceGeneration: generation}
 	reservation, err := service.operations.Reserve(ctx, key, knowl.OperationMeta{
+		Priority:              priority,
 		Key:                   key,
 		AcceptedSource:        accepted,
 		Schema:                schema,
@@ -499,7 +501,7 @@ func (service *IngestService) supersedeChangedSchema(
 	if schema.Digest == submission.schema.Digest {
 		return false, result, nil
 	}
-	successor, err := service.submitAcceptedWithSchema(ctx, submission.accepted, schema, generation)
+	successor, err := service.submitAcceptedWithSchema(ctx, submission.accepted, schema, generation, knowl.SourcePriorityNormal)
 	if err != nil {
 		return false, result, fmt.Errorf("reserve current-schema operation: %w", err)
 	}

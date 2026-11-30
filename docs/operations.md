@@ -157,6 +157,7 @@ knowl:
     path: /var/lib/knowl/knowledge
   sources:
     - id: engineering
+      priority: high # New jobs run before eligible normal jobs. Omitted defaults to normal.
       type: filesystem
       filesystem:
         root: /sources/engineering

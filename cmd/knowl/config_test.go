@@ -316,6 +316,35 @@ func TestCheckedInTwoSourceFixtureLoadsThroughProductionConfig(t *testing.T) {
 	}
 }
 
+func TestSourcePriorityConfig(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  domain.SourcePriority
+	}{
+		{"", domain.SourcePriorityNormal}, {"priority: normal", domain.SourcePriorityNormal}, {"priority: high", domain.SourcePriorityHigh}, {"priority: ''", ""}, {"priority: urgent", ""},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			ctx, err := tryLoadTestConfig(t, testConfigOptions{knowl: "provider: codex\nsources:\n  - id: example\n    type: filesystem\n    " + tc.field + "\n    filesystem:\n      root: ../example\n"})
+			if tc.want == "" {
+				if !errors.Is(err, app.ErrSourceInvalid) {
+					t.Fatalf("load error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := hostConfig(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Sources[0].Priority; got != tc.want {
+				t.Fatalf("priority = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHostConfigRejectsSourceWorkspaceOverlap(t *testing.T) {
 	ctx := loadTestConfig(t, testConfigOptions{knowl: `provider: codex
 workspace:

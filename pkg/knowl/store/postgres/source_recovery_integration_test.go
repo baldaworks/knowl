@@ -187,7 +187,7 @@ VALUES ('migration', 'wiki-filesystem', $1,$2,$3,$4,3,$5,1,$6,$7,$8,$9,$10,$11,$
 	if _, err := provider.DownTo(t.Context(), 27); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(t.Context(), 28); err != nil {
+	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	storetest.RunSourceLifecycleRecoveryContract(t, postgresRecoveryHarness(store, dsn))

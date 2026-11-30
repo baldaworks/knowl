@@ -992,6 +992,36 @@ func TestReserveAcceptedUsesExistingRawAndDurableOperationIdentity(t *testing.T)
 	}
 }
 
+func TestAcceptedReservationsCaptureConfiguredPriority(t *testing.T) {
+	ctx := t.Context()
+	workspace, store, queue, _ := newWorkflow(t, false, nil)
+	reserve := func(name string, priority knowl.SourcePriority) knowl.OperationID {
+		t.Helper()
+		envelope := sourceEnvelope([]byte(name))
+		envelope.Source.ID = name
+		raw, err := workspace.AcceptSource(ctx, envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		document := knowl.SourceDocument{SourceID: testConfiguredSourceID, DocumentID: knowl.DocumentID(name), Revision: raw.Version.Version, URI: "file:///srv/wiki/" + name}
+		job, err := queue.ReserveAccepted(ctx, app.AcceptedMaintenanceRequest{Source: raw, SourceDocument: document, ContentType: raw.MediaType, Priority: priority})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job.OperationID
+	}
+	normal := reserve("earlier.md", knowl.SourcePriorityNormal)
+	high := reserve("later.md", knowl.SourcePriorityHigh)
+	if got := reserve("later.md", knowl.SourcePriorityNormal); got != high {
+		t.Fatalf("replay=%q, want=%q", got, high)
+	}
+	laterNormal := reserve("last.md", knowl.SourcePriorityNormal)
+	ready, err := store.ResumeReady(ctx, "local", 3)
+	if err != nil || !reflect.DeepEqual(ready, []knowl.OperationID{high, normal, laterNormal}) {
+		t.Fatalf("ready=%v err=%v", ready, err)
+	}
+}
+
 func TestReserveAcceptedReconcilesMaintenanceGenerationSafely(t *testing.T) {
 	tests := []struct {
 		name        string

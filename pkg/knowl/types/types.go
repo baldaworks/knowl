@@ -175,6 +175,7 @@ type OperationKey struct {
 
 // OperationMeta contains the bounded internal inputs persisted at reservation.
 type OperationMeta struct {
+	Priority              SourcePriority `json:"-"`
 	Key                   OperationKey   `json:"key"`
 	AcceptedSource        AcceptedSource `json:"accepted_source"`
 	Schema                SchemaDocument `json:"schema"`

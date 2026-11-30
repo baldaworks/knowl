@@ -66,14 +66,14 @@ func TestSQLiteNativeMigration(t *testing.T) {
 		t.Run(fmt.Sprintf("interrupted=%v", interrupted), func(t *testing.T) {
 			store, snapshot, state, chunks := embeddingFixture(t)
 			provider := nativeMigrationProvider(t, store.db)
-			if _, err := provider.DownTo(t.Context(), 25); err != nil {
-				t.Fatal(err)
-			}
-			insertLegacyNativeFixture(t, store, snapshot.Scope, state, chunks)
 			_, err := store.Reserve(t.Context(), knowl.OperationKey{Scope: snapshot.Scope, Source: knowl.SourceRef{Adapter: testFixture, ID: "native-migration"}, Version: knowl.SourceVersion{Version: "1", Digest: embeddingTestDigest}}, knowl.OperationMeta{SchemaDigest: testSchemaDigest})
 			if err != nil {
 				t.Fatal(err)
 			}
+			if _, err := provider.DownTo(t.Context(), 25); err != nil {
+				t.Fatal(err)
+			}
+			insertLegacyNativeFixture(t, store, snapshot.Scope, state, chunks)
 			for _, statement := range []string{
 				`INSERT INTO knowl_sources(scope,source_id,source_type,config_digest,created_at,updated_at) VALUES('generic','native-source','fixture','config','before','before')`,
 				`INSERT INTO knowl_source_documents(scope,source_id,document_id,revision,accepted_source,last_seen_run_id,created_at,updated_at) VALUES('generic','native-source','native-document','1','{"raw":"retained"}','run','before','before')`,
@@ -100,7 +100,7 @@ func TestSQLiteNativeMigration(t *testing.T) {
 			if _, err := provider.Up(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			assertNativeMigrationState(t, provider, store.db, 31, 0, 0, 1)
+			assertNativeMigrationState(t, provider, store.db, 32, 0, 0, 1)
 			if !reflect.DeepEqual(before, nativeAuthoritativeRows(t, store.db)) {
 				t.Fatal("Up changed authoritative rows")
 			}
@@ -136,7 +136,7 @@ func TestSQLiteNativeMigration(t *testing.T) {
 			if _, err := provider.Up(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			assertNativeMigrationState(t, provider, store.db, 31, 0, 0, 1)
+			assertNativeMigrationState(t, provider, store.db, 32, 0, 0, 1)
 		})
 	}
 }

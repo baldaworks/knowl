@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/readywork"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -124,7 +125,7 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 	if err != nil {
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
 	}
-	if descriptor.Kind != knowl.WorkSourceMaintenance || validateStoredExecution(request.Scope, key, descriptor) != nil || descriptor.Source != request.Source || configuredID != request.Owner.SourceID {
+	if descriptor.Kind != knowl.WorkSourceMaintenance || readywork.Validate(request.Scope, key, descriptor) != nil || descriptor.Source != request.Source || configuredID != request.Owner.SourceID {
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
 	}
 	// Historical rollout membership is unknowable. Conservatively wait for all

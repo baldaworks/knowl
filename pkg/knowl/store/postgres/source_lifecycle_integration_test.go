@@ -103,10 +103,7 @@ func runSourceLifecycleMigrationPostgres(t *testing.T, dsn string) {
 		t.Fatal(err)
 	}
 	operationKey, operationMeta := postgresExecutionFixture(postgresLifecycleMigrationScope, postgresLifecycleMigrationSource, now)
-	reservation, err := legacyStore.Reserve(ctx, operationKey, operationMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	operationID := storetest.InsertLegacyReservation(t, db, operationKey, operationMeta, now)
 	if _, err := provider.UpTo(ctx, 28); err != nil {
 		t.Fatal(err)
 	}
@@ -136,14 +133,14 @@ func runSourceLifecycleMigrationPostgres(t *testing.T, dsn string) {
 	if len(documents.Items) != 1 || documents.Items[0].ID != "doc.md" || documents.Items[0].AcceptedRevision != postgresLifecycleMigrationRevision {
 		t.Fatalf("preserved source documents = %#v", documents)
 	}
-	operation, err := store.Operation(ctx, postgresLifecycleMigrationScope, reservation.ID)
+	operation, err := store.Operation(ctx, postgresLifecycleMigrationScope, operationID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if operation.Status != knowl.StatusReceived || operation.Key != operationKey {
 		t.Fatalf("preserved operation = %#v", operation)
 	}
-	descriptor, err := store.Execution(ctx, postgresLifecycleMigrationScope, reservation.ID)
+	descriptor, err := store.Execution(ctx, postgresLifecycleMigrationScope, operationID)
 	if err != nil {
 		t.Fatal(err)
 	}

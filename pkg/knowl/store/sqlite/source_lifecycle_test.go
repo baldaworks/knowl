@@ -95,10 +95,7 @@ func TestSQLiteSourceLifecycleMigrationBootstrapsAndPreservesLegacyRows(t *testi
 		t.Fatal(err)
 	}
 	operationKey, operationMeta := executionFixture(lifecycleMigrationScope, lifecycleMigrationSource, now)
-	reservation, err := legacyStore.Reserve(ctx, operationKey, operationMeta)
-	if err != nil {
-		t.Fatal(err)
-	}
+	operationID := storetest.InsertLegacyReservation(t, db, operationKey, operationMeta, timestamp)
 	if _, err := provider.UpTo(ctx, 28); err != nil {
 		t.Fatal(err)
 	}
@@ -128,14 +125,14 @@ func TestSQLiteSourceLifecycleMigrationBootstrapsAndPreservesLegacyRows(t *testi
 	if len(documents.Items) != 1 || documents.Items[0].ID != "doc.md" || documents.Items[0].AcceptedRevision != lifecycleMigrationRevision {
 		t.Fatalf("preserved source documents = %#v", documents)
 	}
-	operation, err := store.Operation(ctx, lifecycleMigrationScope, reservation.ID)
+	operation, err := store.Operation(ctx, lifecycleMigrationScope, operationID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if operation.Status != knowl.StatusReceived || operation.Key != operationKey {
 		t.Fatalf("preserved operation = %#v", operation)
 	}
-	descriptor, err := store.Execution(ctx, lifecycleMigrationScope, reservation.ID)
+	descriptor, err := store.Execution(ctx, lifecycleMigrationScope, operationID)
 	if err != nil {
 		t.Fatal(err)
 	}

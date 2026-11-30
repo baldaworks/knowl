@@ -319,8 +319,23 @@ func ValidateSyncRunID(id knowl.SyncRunID) error {
 	return nil
 }
 
+// NormalizeSourcePriority validates the scheduling tier and defaults existing callers.
+func NormalizeSourcePriority(priority knowl.SourcePriority) (knowl.SourcePriority, error) {
+	switch priority {
+	case "", knowl.SourcePriorityNormal:
+		return knowl.SourcePriorityNormal, nil
+	case knowl.SourcePriorityHigh:
+		return priority, nil
+	default:
+		return "", ErrSourceInvalid
+	}
+}
+
 // ValidateSource validates the source discriminator, identity, and digest shape.
 func ValidateSource(source knowl.Source) error {
+	if _, err := NormalizeSourcePriority(source.Priority); err != nil {
+		return err
+	}
 	if err := ValidateSourceID(source.ID); err != nil {
 		return err
 	}
@@ -585,6 +600,8 @@ func SourceConfigDigest(source knowl.Source) (string, error) {
 	if err := ValidateSource(clone); err != nil {
 		return "", err
 	}
+	// Scheduling changes affect future reservations only.
+	clone.Priority = ""
 	if clone.Config.Filesystem != nil {
 		clone.Config.Filesystem = cloneFilesystemConfig(*clone.Config.Filesystem)
 	}
