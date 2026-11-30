@@ -204,6 +204,9 @@ type blockedForegroundProjection struct {
 func (*blockedForegroundProjection) DenseTargetReady(context.Context, domain.ScopeRef) (bool, error) {
 	return true, nil
 }
+func (*blockedForegroundProjection) DenseServingReady(context.Context, domain.ScopeRef) (bool, error) {
+	return true, nil
+}
 func (*blockedForegroundProjection) CleanupDenseBatch(context.Context, domain.ScopeRef) (bool, error) {
 	return false, nil
 }

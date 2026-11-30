@@ -61,13 +61,22 @@ func (store *Store) PrepareDenseTarget(ctx context.Context, snapshot knowl.Works
 }
 
 func (store *Store) DenseTargetReady(ctx context.Context, scope knowl.ScopeRef) (bool, error) {
+	return store.denseReady(ctx, scope, false)
+}
+
+// DenseServingReady also admits published vectors that survived a page update.
+func (store *Store) DenseServingReady(ctx context.Context, scope knowl.ScopeRef) (bool, error) {
+	return store.denseReady(ctx, scope, true)
+}
+
+func (store *Store) denseReady(ctx context.Context, scope knowl.ScopeRef, serving bool) (bool, error) {
 	if err := validateScope(scope); err != nil {
 		return false, err
 	}
 	if store.embedding == nil {
 		return true, nil
 	}
-	_, ready, err := dense.ReadPublication(ctx, store.db, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions)
+	_, ready, err := dense.ReadPublication(ctx, store.db, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions, serving)
 	return ready, err
 }
 

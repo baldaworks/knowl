@@ -159,11 +159,12 @@ changed sections require new embeddings.
 A canonical commit updates lexical rows and the desired dense revisions in one
 transaction, then wakes the host worker. Each turn validates and checkpoints a
 bounded batch. The next turn resumes that page or processes another scope.
-Unchanged desired pages retain their work across edits. A reader can use hybrid
-search as soon as the worker atomically publishes the complete current scope.
-While a scope is catching up, lexical policy serves lexical evidence and reports
-degradation. Strict policy withholds readiness and returns classified errors
-until that scope is current.
+After a page edit, hybrid retrieval continues to score unchanged pages from
+the last published vector index. Updated pages are searchable lexically as
+soon as their text commits. Their replacement vectors enter search together
+when the next generation publishes. Deleted pages are excluded immediately.
+If no published chunks remain eligible (including the initial build or a
+change of embedding space), the configured failure policy applies.
 
 If a canonical write succeeds while its SQL transaction fails, the operation
 reports a projection failure. The last successful SQL snapshot can still serve

@@ -12,6 +12,8 @@ import (
 
 type PublicationStore interface {
 	app.StatisticsReader
+	DenseServingReady(ctx context.Context, scope knowl.ScopeRef) (bool, error)
+	DenseTargetReady(ctx context.Context, scope knowl.ScopeRef) (bool, error)
 	ProcessDenseBatch(ctx context.Context, scope knowl.ScopeRef) (bool, error)
 	PublishDenseTarget(ctx context.Context, scope knowl.ScopeRef, generation int64) (bool, error)
 	DenseTargetGeneration(ctx context.Context, scope knowl.ScopeRef) (int64, error)
@@ -22,8 +24,9 @@ func RunDensePublication(t *testing.T, db *sql.DB, s PublicationStore, write fun
 	t.Helper()
 	ctx := t.Context()
 	const scope knowl.ScopeRef = "publication-generations"
+	const fountainSource = "fountain-catalog"
 	snapshot := knowl.WorkspaceSnapshot{Scope: scope, SchemaDigest: "publication-generations-schema", Pages: []knowl.PageSnapshot{
-		{ID: "a", Path: "wiki/a.md", Digest: "first", Body: "Original fountain", SourceDocuments: []knowl.SourceDocument{{SourceID: "fountain-catalog", DocumentID: "a", Revision: "v1", URI: "file:///a"}}},
+		{ID: "a", Path: "wiki/a.md", Digest: "first", Body: "Original fountain", SourceDocuments: []knowl.SourceDocument{{SourceID: fountainSource, DocumentID: "a", Revision: "v1", URI: "file:///a"}}},
 		{ID: "b", Path: "wiki/b.md", Digest: "other", Body: "Clock tower"},
 	}}
 	commit := func() int64 {
@@ -86,10 +89,37 @@ func RunDensePublication(t *testing.T, db *sql.DB, s PublicationStore, write fun
 	}
 	publish(first, true)
 	stats(knowl.ProjectionStatisticsReady, 2, 2)
-	refs, r, err := find([]knowl.SourceID{"fountain-catalog"})
+	refs, r, err := find([]knowl.SourceID{fountainSource})
 	if err != nil || r.Effective != knowl.RetrievalHybrid || r.ScannedChunks != 2 || len(refs) != 1 || refs[0].ID != "a" || !strings.Contains(refs[0].Snippet, "fountain") {
 		t.Fatalf("filtered=%+v %+v %v", refs, r, err)
 	}
+	// While only a is replaced, a query with no lexical match must still find b.
+	snapshot.Pages[0].Body = "Intermediate monument"
+	snapshot.Pages[0].Digest = "intermediate"
+	updating := commit()
+	publish(updating, false)
+	checkUnchanged := func() {
+		t.Helper()
+		if ready, err := s.DenseTargetReady(ctx, scope); err != nil || ready {
+			t.Fatalf("worker readiness=%v err=%v", ready, err)
+		}
+		if ready, err := s.DenseServingReady(ctx, scope); err != nil || !ready {
+			t.Fatalf("serving readiness=%v err=%v", ready, err)
+		}
+		refs, report, err := find(nil)
+		if err != nil || report.Effective != knowl.RetrievalHybrid || report.LexicalCandidates != 0 ||
+			report.ScannedChunks != 1 || len(refs) != 1 || refs[0].ID != "b" {
+			t.Fatalf("search during update: refs=%+v report=%+v err=%v", refs, report, err)
+		}
+	}
+	checkUnchanged()
+	refs, r, err = s.SearchWithReport(ctx, scope, "Intermediate", knowl.ReadLimits{Pages: 3}, []knowl.SourceID{fountainSource})
+	if err != nil || r.Effective != knowl.RetrievalHybrid || r.VectorCandidates != 0 || len(refs) != 1 || refs[0].ID != "a" {
+		t.Fatalf("updated lexical page during rebuild: refs=%+v report=%+v err=%v", refs, r, err)
+	}
+	step()
+	checkUnchanged() // Staged chunks must remain invisible until publication.
+	publish(updating, true)
 	snapshot.Pages = snapshot.Pages[:1]
 	snapshot.Pages[0].Body = "Replacement monument"
 	snapshot.Pages[0].Digest = "second"
