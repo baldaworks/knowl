@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,6 +78,95 @@ func RunWorkContract(t *testing.T, harness WorkHarness) {
 		}
 	})
 
+	t.Run("priority_retry_lease_and_terminal", func(t *testing.T) {
+		ctx := t.Context()
+		scope := childScope(harness.Scope, "retry-priority")
+		reserve := func(name string, priority knowl.SourcePriority, at int64) app.OperationReservation {
+			t.Helper()
+			key, meta := Fixture(scope, name, time.Unix(at, 0))
+			meta.Priority = priority
+			res, err := harness.Store.Reserve(ctx, key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		claim := func(want knowl.OperationID, token string) knowl.WorkClaim {
+			t.Helper()
+			got, err := harness.Store.ClaimReady(ctx, scope, futureLease(token))
+			if err != nil || got.Operation.ID != want {
+				t.Fatalf("claim %s = %q, want %q, err=%v", token, got.Operation.ID, want, err)
+			}
+			return got
+		}
+		retry := func(job knowl.WorkClaim) {
+			t.Helper()
+			failure := knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason, OperationID: string(job.Operation.ID)}
+			if err := harness.Store.ScheduleRetry(ctx, scope, job.Operation.ID, job.Lease.Token, failure, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ordinary := reserve("first", knowl.SourcePriorityNormal, 1)
+		held := claim(ordinary.ID, "ordinary-held")
+		urgent := reserve("second", knowl.SourcePriorityHigh, 2)
+		if err := harness.Store.RenewClaim(ctx, scope, ordinary.ID, held.Lease.Token, futureLease("still-held")); err != nil {
+			t.Fatal(err)
+		}
+		firstHigh := claim(urgent.ID, "high-initial")
+		retry(firstHigh)
+		// Replay both reservations after their source's priority changes.
+		reserve("first", knowl.SourcePriorityHigh, 1)
+		reserve("second", knowl.SourcePriorityNormal, 2)
+		eligible := reserve("third", knowl.SourcePriorityNormal, 3)
+		normal := claim(eligible.ID, "normal-while-delayed")
+		retry(normal)
+		reserve("third", knowl.SourcePriorityHigh, 3)
+		harness.ReadyNow(t, scope, urgent.ID)
+		harness.ReadyNow(t, scope, eligible.ID)
+		highRetry := claim(urgent.ID, "high-retry")
+		harness.Expire(t, scope, urgent.ID)
+		highReclaimed := claim(urgent.ID, "high-reclaimed")
+		if highRetry.Operation.WorkAttempt != 2 || highReclaimed.Operation.WorkAttempt != 3 {
+			t.Fatalf("high retry/reclaim attempts=%d/%d", highRetry.Operation.WorkAttempt, highReclaimed.Operation.WorkAttempt)
+		}
+		if err := harness.Store.FailClaim(ctx, scope, urgent.ID, highReclaimed.Lease.Token, knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason, OperationID: string(urgent.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		freshHigh := reserve("fourth", knowl.SourcePriorityHigh, 4)
+		claim(freshHigh.ID, "new-high")
+		got := claim(eligible.ID, "normal-retry")
+		if got.Operation.WorkAttempt != 2 {
+			t.Fatalf("normal retry attempt=%d", got.Operation.WorkAttempt)
+		}
+	})
+	t.Run("tie_break_by_operation_id_in_each_tier", func(t *testing.T) {
+		scope := childScope(harness.Scope, "ties")
+		var want []knowl.OperationID
+		for _, priority := range []knowl.SourcePriority{knowl.SourcePriorityHigh, knowl.SourcePriorityNormal} {
+			var tier []knowl.OperationID
+			for _, suffix := range []string{"z", "a"} {
+				key, meta := Fixture(scope, string(priority)+suffix, time.Unix(1, 0))
+				meta.Priority = priority
+				job, err := harness.Store.Reserve(t.Context(), key, meta)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tier = append(tier, job.ID)
+			}
+			slices.Sort(tier)
+			want = append(want, tier...)
+		}
+		got, err := harness.Store.ResumeReady(t.Context(), scope, len(want))
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("ready=%v, want=%v err=%v", got, want, err)
+		}
+		for i, id := range want {
+			got, err := harness.Store.ClaimReady(t.Context(), scope, futureLease(fmt.Sprintf("tie-%d", i)))
+			if err != nil || got.Operation.ID != id {
+				t.Fatalf("claim=%q, want=%q, err=%v", got.Operation.ID, id, err)
+			}
+		}
+	})
 	t.Run("first_reservation_captures_priority", func(t *testing.T) {
 		for i, priority := range []knowl.SourcePriority{knowl.SourcePriorityNormal, knowl.SourcePriorityHigh} {
 			key, meta := Fixture(childScope(harness.Scope, "capture"), fmt.Sprintf("source-%d", i), time.Now())
@@ -667,7 +757,7 @@ func digest(content []byte) string {
 }
 
 // CheckPriorityMigration verifies an existing lease and queue state survive the upgrade.
-func CheckPriorityMigration(t *testing.T, db *sql.DB, upgrade func()) {
+func CheckPriorityMigration(t *testing.T, db *sql.DB, store app.OperationStore, upgrade func()) {
 	t.Helper()
 	_, err := db.ExecContext(t.Context(), `INSERT INTO knowl_operations
  (operation_id,scope,source_adapter,source_id,source_version,source_digest,schema_digest,status,work_attempt,work_lease_token,created_at,updated_at,work_ready_at)
@@ -675,7 +765,27 @@ func CheckPriorityMigration(t *testing.T, db *sql.DB, upgrade func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	key, meta := Fixture("legacy-queue", "work-before-migration", time.Unix(1, 0).UTC())
+	oldID := InsertLegacyReservation(t, db, key, meta, meta.CreatedAt.Format(time.RFC3339Nano))
 	upgrade()
+	meta.Priority = knowl.SourcePriorityHigh
+	replay, err := store.Reserve(t.Context(), key, meta)
+	if err != nil || replay.New || replay.ID != oldID {
+		t.Fatalf("legacy replay=%q err=%v", replay.ID, err)
+	}
+	key, meta = Fixture("legacy-queue", "new-work", time.Unix(2, 0))
+	meta.Priority = knowl.SourcePriorityHigh
+	newJob, err := store.Reserve(t.Context(), key, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []knowl.OperationID{newJob.ID, oldID} {
+		claim, err := store.ClaimReady(t.Context(), key.Scope, futureLease("legacy-"+string(want)))
+		if err != nil || claim.Operation.ID != want {
+			t.Fatalf("legacy queue claim=%q want=%q err=%v", claim.Operation.ID, want, err)
+		}
+	}
+
 	var priority, attempts int
 	var status, lease string
 	err = db.QueryRowContext(t.Context(), `SELECT work_priority,work_attempt,status,work_lease_token FROM knowl_operations WHERE operation_id='old-job'`).Scan(&priority, &attempts, &status, &lease)

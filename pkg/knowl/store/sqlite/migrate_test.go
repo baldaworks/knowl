@@ -275,5 +275,6 @@ func TestPriorityMigration(t *testing.T) {
 	}
 	migrate(knowl.MigrationUp)
 	migrate(knowl.MigrationDown)
-	storetest.CheckPriorityMigration(t, migrationTestDB(t, target), func() { migrate(knowl.MigrationUp) })
+	db := migrationTestDB(t, target)
+	storetest.CheckPriorityMigration(t, db, &Store{db: db}, func() { migrate(knowl.MigrationUp) })
 }

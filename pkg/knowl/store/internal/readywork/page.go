@@ -11,9 +11,9 @@ import (
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
-type Row interface{ Scan(...any) error }
+type Row interface{ Scan(dest ...any) error }
 type Queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 type Scan func(Row, ...any) (knowl.ExecutionDescriptor, knowl.OperationKey, error)
 

@@ -45,7 +45,7 @@ func (store *Store) ResumeReady(ctx context.Context, scope knowl.ScopeRef, limit
 	if err := validateScope(scope); err != nil {
 		return nil, err
 	}
-	descriptors, err := selectReady(ctx, store.db, scope, boundedWorkLimit(limit), true, false)
+	descriptors, err := selectReady(ctx, store.db, scope, boundedWorkLimit(limit), true, nowString())
 	if err != nil {
 		return nil, err
 	}
@@ -56,11 +56,12 @@ func (store *Store) ResumeReady(ctx context.Context, scope knowl.ScopeRef, limit
 	return ids, nil
 }
 
-func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef, limit int, retirementLast, _ bool) ([]knowl.ExecutionDescriptor, error) {
-	const selectCandidates = `SELECT operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
-        accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot,
+func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef, limit int, retirementLast bool, cutoff string) ([]knowl.ExecutionDescriptor, error) {
+	const descriptorColumns = `operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
+        accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot`
+	const selectCandidates = `SELECT ` + descriptorColumns + `,
         priority_rank, retirement_rank, due_at, operation_id
- FROM (SELECT *, -work_priority AS priority_rank,
+ FROM (SELECT ` + descriptorColumns + `, -work_priority AS priority_rank,
        CASE WHEN ?7 AND work_kind = ?6 THEN 1 ELSE 0 END AS retirement_rank,
        CASE WHEN work_lease_token = '' THEN julianday(work_ready_at) ELSE julianday(work_lease_expires_at) END AS due_at
        FROM knowl_operations
@@ -72,10 +73,8 @@ func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef
  WHERE due_at <= julianday(?8)
  AND (priority_rank, retirement_rank, due_at, operation_id) > (?9, ?10, ?11, ?12)
  ORDER BY priority_rank, retirement_rank, due_at, operation_id LIMIT ?13`
-	query := selectCandidates
-	// SQLite claim transactions serialize writers through the store mutex.
-	args := []any{scope, knowl.StatusCommitted, knowl.StatusFailed, knowl.WorkSourceMaintenance, knowl.WorkHierarchy, knowl.WorkSourceRetirementPage, retirementLast, nowString()}
-	return readywork.Select(ctx, db, query, args, limit, scanExecution)
+	args := []any{scope, knowl.StatusCommitted, knowl.StatusFailed, knowl.WorkSourceMaintenance, knowl.WorkHierarchy, knowl.WorkSourceRetirementPage, retirementLast, cutoff}
+	return readywork.Select(ctx, db, selectCandidates, args, limit, scanExecution)
 }
 
 // ClaimReady atomically grants a work lease for the first claimable operation.
@@ -102,7 +101,7 @@ func (store *Store) ClaimReadyOrdered(ctx context.Context, scope knowl.ScopeRef,
 		return knowl.WorkClaim{}, app.ErrWorkLeaseConflict
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	candidates, err := selectReady(ctx, tx, scope, 1, retirementLast, true)
+	candidates, err := selectReady(ctx, tx, scope, 1, retirementLast, now)
 	if err != nil {
 		return knowl.WorkClaim{}, err
 	}

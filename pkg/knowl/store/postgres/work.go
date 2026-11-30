@@ -57,10 +57,11 @@ func (store *Store) ResumeReady(ctx context.Context, scope knowl.ScopeRef, limit
 }
 
 func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef, limit int, retirementLast, lock bool) ([]knowl.ExecutionDescriptor, error) {
-	const selectCandidates = `SELECT operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
-        accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot,
+	const descriptorColumns = `operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
+        accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot`
+	const selectCandidates = `SELECT ` + descriptorColumns + `,
         priority_rank, retirement_rank, due_at, operation_id
- FROM (SELECT *, -work_priority AS priority_rank,
+ FROM (SELECT ` + descriptorColumns + `, -work_priority AS priority_rank,
        CASE WHEN $7 AND work_kind = $6 THEN 1 ELSE 0 END AS retirement_rank,
        CASE WHEN work_lease_token = '' THEN work_ready_at ELSE work_lease_expires_at END AS due_at
        FROM knowl_operations
