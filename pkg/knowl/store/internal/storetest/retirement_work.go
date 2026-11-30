@@ -57,8 +57,27 @@ func RunRetirementWorkContract(t *testing.T, store app.OperationStore, scope kno
 		t.Fatalf("same identity with changed payload error = %v", err)
 	}
 
+	// A worker that has hit its retirement threshold still takes the highest
+	// tier atomically, then the normal non-retirement candidate in that tier.
+	normalKey, normalMeta := Fixture(scope, "ordinary", time.Unix(2, 0))
+	normal, err := store.Reserve(t.Context(), normalKey, normalMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highKey, highMeta := Fixture(scope, "urgent", time.Unix(3, 0))
+	highMeta.Priority = knowl.SourcePriorityHigh
+	high, err := store.Reserve(t.Context(), highKey, highMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []knowl.OperationID{high.ID, normal.ID} {
+		claim, err := store.ClaimReadyOrdered(t.Context(), scope, futureLease("fair-"+string(want)), true)
+		if err != nil || claim.Operation.ID != want {
+			t.Fatalf("fair claim = %q, want %q, error %v", claim.Operation.ID, want, err)
+		}
+	}
 	lease := knowl.WorkLease{Token: "retirement-worker", ExpiresAt: time.Now().UTC().Add(50 * time.Millisecond)}
-	claim, err := store.ClaimReady(t.Context(), scope, lease)
+	claim, err := store.ClaimReadyOrdered(t.Context(), scope, lease, true)
 	if err != nil || claim.Operation.ID != first.ID || claim.Operation.Kind != knowl.WorkSourceRetirementPage || !reflect.DeepEqual(claim.Descriptor, descriptor) {
 		t.Fatalf("ClaimReady() = %#v, %v", claim, err)
 	}

@@ -688,34 +688,8 @@ func (scheduler *operationScheduler) claimScope(ctx context.Context, scope domai
 	lease := domain.WorkLease{
 		Token: token, ExpiresAt: now.Add(scheduler.options.workLeaseDuration),
 	}
-	if scheduler.consecutiveRetirement[scope] >= scheduler.options.maxConsecutiveRetirement {
-		ready, readyErr := scheduler.operations.ResumeReady(ctx, scope, scheduler.options.claimBatch)
-		if readyErr != nil {
-			return domain.WorkClaim{}, readyErr
-		}
-		for _, id := range ready {
-			descriptor, descriptorErr := scheduler.operations.Execution(ctx, scope, id)
-			if descriptorErr != nil {
-				if errors.Is(descriptorErr, app.ErrExecutionDescriptorUnavailable) {
-					continue
-				}
-				return domain.WorkClaim{}, descriptorErr
-			}
-			if descriptor.Kind == domain.WorkSourceRetirementPage {
-				continue
-			}
-			claim, claimErr := scheduler.operations.ClaimOperation(ctx, scope, id, lease)
-			if errors.Is(claimErr, app.ErrNoReadyOperation) || errors.Is(claimErr, app.ErrWorkLeaseConflict) {
-				continue
-			}
-			if claimErr != nil {
-				return domain.WorkClaim{}, claimErr
-			}
-			scheduler.consecutiveRetirement[scope] = 0
-			return claim, nil
-		}
-	}
-	claim, err := scheduler.operations.ClaimReady(ctx, scope, lease)
+	retirementLast := scheduler.consecutiveRetirement[scope] >= scheduler.options.maxConsecutiveRetirement
+	claim, err := scheduler.operations.ClaimReadyOrdered(ctx, scope, lease, retirementLast)
 	if err != nil {
 		return domain.WorkClaim{}, err
 	}

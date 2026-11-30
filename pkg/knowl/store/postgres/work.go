@@ -82,6 +82,11 @@ func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef
 
 // ClaimReady atomically grants a work lease using database-level row locking.
 func (store *Store) ClaimReady(ctx context.Context, scope knowl.ScopeRef, lease knowl.WorkLease) (knowl.WorkClaim, error) {
+	return store.ClaimReadyOrdered(ctx, scope, lease, false)
+}
+
+// ClaimReadyOrdered can prefer non-retirement work within a priority tier.
+func (store *Store) ClaimReadyOrdered(ctx context.Context, scope knowl.ScopeRef, lease knowl.WorkLease, retirementLast bool) (knowl.WorkClaim, error) {
 	if err := validateScope(scope); err != nil {
 		return knowl.WorkClaim{}, err
 	}
@@ -96,7 +101,7 @@ func (store *Store) ClaimReady(ctx context.Context, scope knowl.ScopeRef, lease 
 	if !lease.ExpiresAt.After(time.Now().UTC()) {
 		return knowl.WorkClaim{}, app.ErrWorkLeaseConflict
 	}
-	candidates, err := selectReady(ctx, tx, scope, 1, false, true)
+	candidates, err := selectReady(ctx, tx, scope, 1, retirementLast, true)
 	if err != nil {
 		return knowl.WorkClaim{}, err
 	}
