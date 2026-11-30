@@ -35,6 +35,35 @@ func TestHostConfigDecodesOperationalTimeouts(t *testing.T) {
 	}
 }
 
+func TestDocumentedLLMSTxtSourceConfigLoads(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join(testRepoRoot(t), "docs", "examples", "llms-txt-source.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	working := t.TempDir()
+	t.Chdir(working)
+	clearKnowlEnv(t)
+	directory := filepath.Join(working, ".config", appName)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "config.yaml"), example, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := loadConfig(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := configFromContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources := configuredSources(loaded.Document.Knowl.Sources)
+	if len(sources) != 1 || sources[0].Type != domain.SourceTypeLLMSTxt || sources[0].Config.LLMSTxt == nil || sources[0].Config.LLMSTxt.URL != "https://wi.kg/" {
+		t.Fatalf("sources=%+v", sources)
+	}
+}
+
 func TestLoadConfigUsesDefaultInternalIngestPolicyWhenConfigOmitsIt(t *testing.T) {
 	ctx := loadTestConfig(t, testConfigOptions{knowl: "provider: codex\n"})
 	config, err := hostConfig(ctx)

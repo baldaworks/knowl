@@ -256,7 +256,7 @@ func (service *RetirementPageService) prepareRequest(ctx context.Context, descri
 		if !ok || validateResolvedRetirementSource(scope, ref, source) != nil {
 			return RetirementPlanningRequest{}, false, []knowl.MaintenanceDiagnostic{{Code: RetirementEvidenceUnavailableCode, Path: page.Path, Target: ref}}, ErrRetirementEvidenceUnavailable
 		}
-		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) {
+		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) && source.Source.Adapter != string(knowl.SourceAdapterLLMSTxt) {
 			continue
 		}
 		owner := knowl.SourceOwner{Adapter: knowl.SourceAdapterID(source.Source.Adapter), SourceID: source.SourceDocument.SourceID}

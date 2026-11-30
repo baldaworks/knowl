@@ -19,6 +19,8 @@ const (
 	SourceTypeFilesystem SourceType = "filesystem"
 	// SourceTypeGit selects the remote Git source contract.
 	SourceTypeGit SourceType = "git"
+	// SourceTypeLLMSTxt selects the manifest-driven HTTPS Markdown source contract.
+	SourceTypeLLMSTxt SourceType = "llms-txt"
 	// SourceFlavorMarkdown preserves ordinary Markdown references.
 	SourceFlavorMarkdown = "markdown"
 	// SourceFlavorObsidian enables Obsidian reference normalization.
@@ -35,6 +37,13 @@ const (
 type SourceConfig struct {
 	Filesystem *FilesystemSourceConfig `json:"filesystem,omitempty"`
 	Git        *GitSourceConfig        `json:"git,omitempty"`
+	LLMSTxt    *LLMSTxtSourceConfig    `json:"llms_txt,omitempty"`
+}
+
+// LLMSTxtSourceConfig configures a public llms.txt Markdown inventory.
+type LLMSTxtSourceConfig struct {
+	URL          string   `json:"url"`
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
 }
 
 // FilesystemSourceConfig configures a filesystem-backed source.

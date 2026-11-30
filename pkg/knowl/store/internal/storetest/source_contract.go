@@ -220,6 +220,66 @@ func RunSourceContract(t *testing.T, harness SourceHarness) {
 	if err != nil || len(resumable) != 0 {
 		t.Fatalf("ResumableSyncRuns() = %#v, %v", resumable, err)
 	}
+	runLLMSTxtSourceStateContract(t, ctx, harness, knowl.ScopeRef(string(scope)+"_llms_txt"), base.Add(40*time.Second))
+}
+
+// runLLMSTxtSourceStateContract proves the new adapter uses the same durable
+// replay, failure-retention, and tombstone transitions on every backend.
+func runLLMSTxtSourceStateContract(t *testing.T, ctx context.Context, harness SourceHarness, scope knowl.ScopeRef, base time.Time) {
+	t.Helper()
+	const (
+		sourceID   = knowl.SourceID("llms-site")
+		documentID = knowl.DocumentID("urls/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md")
+		revision   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	first := newContractRun(scope, sourceID, "llms-first", base)
+	created, replayed, err := harness.Store.BeginSync(ctx, app.BeginSyncRequest{Run: first, Type: knowl.SourceTypeLLMSTxt})
+	if err != nil || replayed || created.Status != knowl.SyncStatusScanning {
+		t.Fatalf("begin llms-txt source = %#v replay=%v error=%v", created, replayed, err)
+	}
+	state := contractDocumentState(scope, sourceID, documentID, first.ID, revision, base)
+	state.AcceptedSource.Source = knowl.SourceRef{Adapter: string(knowl.SourceAdapterLLMSTxt), ID: string(sourceID) + "/" + string(documentID)}
+	state.AcceptedSource.SourceDocument.URI = "https://example.test/docs/page.md"
+	state.MirrorPath, state.MirrorDigest = "", ""
+	finishContractRun(t, ctx, harness.Store, first, state, "llms-generation", base.Add(time.Second))
+	if same, replay, beginErr := harness.Store.BeginSync(ctx, app.BeginSyncRequest{Run: first, Type: knowl.SourceTypeLLMSTxt}); beginErr != nil || !replay || same.ID != first.ID {
+		t.Fatalf("replay llms-txt source = %#v replay=%v error=%v", same, replay, beginErr)
+	}
+
+	failedRun := newContractRun(scope, sourceID, "llms-failed", base.Add(5*time.Second))
+	if _, _, err := harness.Store.BeginSync(ctx, app.BeginSyncRequest{Run: failedRun, Type: knowl.SourceTypeLLMSTxt}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := harness.Store.FailSync(ctx, scope, failedRun.ID, "http_transient", base.Add(6*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := harness.Store.DocumentState(ctx, scope, sourceID, documentID)
+	status, statusErr := harness.Store.SourceStatus(ctx, scope, sourceID)
+	if err != nil || statusErr != nil || retained.Deleted || retained.Revision != revision ||
+		status.Status != knowl.SyncStatusFailed || status.LastSuccessfulRunID != first.ID {
+		t.Fatalf("llms failed-scan retention = state %#v status %#v errors=%v/%v", retained, status, err, statusErr)
+	}
+
+	deleteRun := newContractRun(scope, sourceID, "llms-delete", base.Add(10*time.Second))
+	if _, _, err := harness.Store.BeginSync(ctx, app.BeginSyncRequest{Run: deleteRun, Type: knowl.SourceTypeLLMSTxt}); err != nil {
+		t.Fatal(err)
+	}
+	tombstone := retained
+	tombstone.LastSeenRunID = deleteRun.ID
+	tombstone.Deleted = true
+	tombstone.DeletedAt = base.Add(11 * time.Second)
+	finishContractRun(t, ctx, harness.Store, deleteRun, tombstone, "llms-delete-generation", base.Add(11*time.Second))
+	deleted, err := harness.Store.DocumentState(ctx, scope, sourceID, documentID)
+	if err != nil || !deleted.Deleted || deleted.AcceptedSource.Source.Adapter != string(knowl.SourceAdapterLLMSTxt) {
+		t.Fatalf("llms tombstone = %#v error=%v", deleted, err)
+	}
+	if harness.OpenPeer != nil {
+		peer := harness.OpenPeer(t)
+		persisted, peerErr := peer.DocumentState(ctx, scope, sourceID, documentID)
+		if peerErr != nil || persisted != deleted {
+			t.Fatalf("llms peer state = %#v error=%v, want %#v", persisted, peerErr, deleted)
+		}
+	}
 }
 
 func runMonotonicSourceTransitionContract(t *testing.T, ctx context.Context, store app.SourceStateStore, scope knowl.ScopeRef, base time.Time) {

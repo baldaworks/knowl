@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
+	"golang.org/x/net/idna"
 )
 
 const (
@@ -29,6 +31,7 @@ const (
 	defaultGitTransferBytes   = int64(500 << 20)
 	defaultGitCacheBytes      = int64(512 << 20)
 	maximumGitResourceBytes   = int64(8 << 30)
+	llmsHTTPSScheme           = "https"
 )
 
 var (
@@ -36,6 +39,7 @@ var (
 	gitCommitSHAPattern  = regexp.MustCompile(`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`)
 	envVarPattern        = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 	gitRefInvalidPattern = regexp.MustCompile(`[\s\x00-\x1f\x7f~^:?*\[\\@{]|//|\.\.|\.lock$`)
+	dnsNamePattern       = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 )
 
 // NormalizeSources validates and canonicalizes configured sources without
@@ -80,7 +84,7 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 		seen[source.ID] = struct{}{}
 		switch source.Type {
 		case domain.SourceTypeFilesystem:
-			if source.Config.Filesystem == nil || source.Config.Git != nil {
+			if source.Config.Filesystem == nil || source.Config.Git != nil || source.Config.LLMSTxt != nil {
 				return nil, fmt.Errorf("source %q must use the supported filesystem config", source.ID)
 			}
 			filesystem := *source.Config.Filesystem
@@ -116,7 +120,7 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 			}
 			source.Config.Filesystem = &filesystem
 		case domain.SourceTypeGit:
-			if source.Config.Git == nil || source.Config.Filesystem != nil {
+			if source.Config.Git == nil || source.Config.Filesystem != nil || source.Config.LLMSTxt != nil {
 				return nil, fmt.Errorf("source %q must use the supported git config", source.ID)
 			}
 			git, err := normalizeGitSource(source.ID, baseDir, *source.Config.Git)
@@ -124,6 +128,15 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 				return nil, err
 			}
 			source.Config.Git = git
+		case domain.SourceTypeLLMSTxt:
+			if source.Config.LLMSTxt == nil || source.Config.Filesystem != nil || source.Config.Git != nil {
+				return nil, fmt.Errorf("source %q must use the supported llms_txt config", source.ID)
+			}
+			llms, err := normalizeLLMSTxtSource(*source.Config.LLMSTxt)
+			if err != nil {
+				return nil, fmt.Errorf("source %q llms_txt: %w", source.ID, err)
+			}
+			source.Config.LLMSTxt = llms
 		default:
 			return nil, fmt.Errorf("source %q has unsupported type %q", source.ID, source.Type)
 		}
@@ -137,6 +150,62 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 		normalized = append(normalized, source)
 	}
 	return normalized, nil
+}
+
+func normalizeLLMSTxtSource(raw domain.LLMSTxtSourceConfig) (*domain.LLMSTxtSourceConfig, error) {
+	value := strings.TrimSpace(raw.URL)
+	parsed, err := url.Parse(value)
+	if err != nil || !parsed.IsAbs() || parsed.Scheme != llmsHTTPSScheme || parsed.Host == "" {
+		return nil, fmt.Errorf("url must be an absolute HTTPS URL")
+	}
+	if parsed.User != nil || parsed.Fragment != "" {
+		return nil, fmt.Errorf("url credentials and fragment are not allowed")
+	}
+	host, hostErr := canonicalDNSName(parsed.Hostname())
+	port := parsed.Port()
+	if hostErr != nil || net.ParseIP(host) != nil {
+		return nil, fmt.Errorf("url host must be a DNS name")
+	}
+	parsed.Scheme = llmsHTTPSScheme
+	parsed.Host = host
+	if port != "" && port != "443" {
+		parsed.Host = net.JoinHostPort(host, port)
+	}
+	cleanPath := path.Clean("/" + parsed.Path)
+	if strings.HasSuffix(cleanPath, "/llms.txt") {
+		parsed.Path, parsed.RawPath = cleanPath, ""
+	} else {
+		if cleanPath == "/" {
+			cleanPath = ""
+		}
+		parsed.Path, parsed.RawPath = cleanPath+"/llms.txt", ""
+	}
+	unique := make(map[string]struct{}, len(raw.AllowedHosts))
+	for _, candidate := range raw.AllowedHosts {
+		candidate = strings.TrimSpace(candidate)
+		if strings.ContainsAny(candidate, "*/:@[]") {
+			return nil, fmt.Errorf("allowed host %q must be an exact DNS hostname", candidate)
+		}
+		candidate, err = canonicalDNSName(candidate)
+		if err != nil || net.ParseIP(candidate) != nil {
+			return nil, fmt.Errorf("allowed host must be an exact DNS hostname")
+		}
+		unique[candidate] = struct{}{}
+	}
+	hosts := make([]string, 0, len(unique))
+	for candidate := range unique {
+		hosts = append(hosts, candidate)
+	}
+	sort.Strings(hosts)
+	return &domain.LLMSTxtSourceConfig{URL: parsed.String(), AllowedHosts: hosts}, nil
+}
+
+func canonicalDNSName(raw string) (string, error) {
+	value, err := idna.Lookup.ToASCII(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "."))
+	if err != nil || len(value) == 0 || len(value) > 253 || !dnsNamePattern.MatchString(value) {
+		return "", fmt.Errorf("invalid DNS hostname")
+	}
+	return value, nil
 }
 
 func normalizeInclude(patterns []string) ([]string, error) {
