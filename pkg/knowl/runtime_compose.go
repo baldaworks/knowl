@@ -16,6 +16,7 @@ import (
 	"github.com/baldaworks/knowl/internal/mcphttp"
 	sourcefilesystem "github.com/baldaworks/knowl/internal/source/filesystem"
 	sourcegit "github.com/baldaworks/knowl/internal/source/git"
+	sourcellms "github.com/baldaworks/knowl/internal/source/llmstxt"
 	"github.com/baldaworks/knowl/internal/source/reconcile"
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	contentfs "github.com/baldaworks/knowl/pkg/knowl/content/fs"
@@ -535,6 +536,7 @@ func composeSourceAdapters(workspace string, overrides map[domain.SourceType]app
 	adapters := map[domain.SourceType]app.SourceAdapter{
 		domain.SourceTypeFilesystem: sourcefilesystem.NewDefault(),
 		domain.SourceTypeGit:        sourcegit.NewDefaultAdapter(sourcegit.NewCacheManager(filepath.Join(workspace, ".knowl", "cache", "git"), nil)),
+		domain.SourceTypeLLMSTxt:    sourcellms.NewAdapter(filepath.Join(workspace, ".knowl", "cache", "llms-txt"), nil),
 	}
 	types := make([]domain.SourceType, 0, len(overrides))
 	for sourceType, adapter := range overrides {

@@ -34,8 +34,15 @@ func TestSourceOwnerFromTypeKeepsAdaptersIndependent(t *testing.T) {
 	if git != (knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: sourceID}) {
 		t.Fatalf("Git owner = %#v", git)
 	}
-	if filesystem == git {
-		t.Fatal("filesystem and Git owners collapsed")
+	llms, err := app.SourceOwnerFromType(knowl.SourceTypeLLMSTxt, sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if llms != (knowl.SourceOwner{Adapter: knowl.SourceAdapterLLMSTxt, SourceID: sourceID}) {
+		t.Fatalf("llms.txt owner = %#v", llms)
+	}
+	if filesystem == git || filesystem == llms || git == llms {
+		t.Fatal("configured source owners collapsed")
 	}
 }
 

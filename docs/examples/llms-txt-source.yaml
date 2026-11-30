@@ -1,0 +1,23 @@
+runtime:
+  providers:
+    fixture:
+      type: codex_acp
+      codex_acp:
+        model: gpt-5-codex
+
+knowl:
+  provider: fixture
+  workspace:
+    path: ./knowledge
+  sources:
+    - id: wi-kg
+      type: llms-txt
+      llms_txt:
+        url: https://wi.kg/
+        allowed_hosts: []
+      sync:
+        on_start: false
+        interval: 30m
+        retry_initial: 30s
+        retry_maximum: 5m
+        max_documents: 1000

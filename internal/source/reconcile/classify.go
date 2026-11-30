@@ -393,10 +393,14 @@ func contentDigest(content []byte) string {
 }
 
 func sourceAdapterName(sourceType knowl.SourceType) string {
-	if sourceType == knowl.SourceTypeGit {
+	switch sourceType {
+	case knowl.SourceTypeGit:
 		return gitAdapterName
+	case knowl.SourceTypeLLMSTxt:
+		return llmsTxtAdapterName
+	default:
+		return filesystemAdapterName
 	}
-	return filesystemAdapterName
 }
 
 func sourceDocumentURI(source knowl.Source, ref knowl.DocumentRef) string {
@@ -411,12 +415,16 @@ func sourceDocumentURI(source knowl.Source, ref knowl.DocumentRef) string {
 		if source.Config.Filesystem != nil {
 			return filesystem.DocumentURI(*source.Config.Filesystem, ref.Path)
 		}
+	case knowl.SourceTypeLLMSTxt:
+		if raw := ref.Metadata["url"]; raw != "" {
+			return raw
+		}
 	}
 	return fmt.Sprintf("knowl://sources/%s/%s", source.ID, ref.Path)
 }
 
 func sourceCheckpoint(source knowl.Source, sorted []knowl.DocumentRef, prepared string) string {
-	if source.Type == knowl.SourceTypeGit {
+	if source.Type == knowl.SourceTypeGit || source.Type == knowl.SourceTypeLLMSTxt {
 		if prepared != "" {
 			return prepared
 		}
