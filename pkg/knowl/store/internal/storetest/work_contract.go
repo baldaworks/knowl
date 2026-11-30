@@ -4,6 +4,7 @@ package storetest
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -610,4 +611,25 @@ func futureLease(token string) knowl.WorkLease {
 
 func digest(content []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(content))
+}
+
+// CheckPriorityMigration verifies an existing lease and queue state survive the upgrade.
+func CheckPriorityMigration(t *testing.T, db *sql.DB, upgrade func()) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `INSERT INTO knowl_operations
+ (operation_id,scope,source_adapter,source_id,source_version,source_digest,schema_digest,status,work_attempt,work_lease_token,created_at,updated_at,work_ready_at)
+ VALUES ('old-job','legacy','fixture','doc','v1','digest','schema','received',3,'existing-lease',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgrade()
+	var priority, attempts int
+	var status, lease string
+	err = db.QueryRowContext(t.Context(), `SELECT work_priority,work_attempt,status,work_lease_token FROM knowl_operations WHERE operation_id='old-job'`).Scan(&priority, &attempts, &status, &lease)
+	if err != nil || priority != 0 || attempts != 3 || status != "received" || lease != "existing-lease" {
+		t.Fatalf("migrated operation priority=%d attempts=%d status=%q lease=%q error=%v", priority, attempts, status, lease, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE knowl_operations SET work_priority=2 WHERE operation_id='old-job'`); err == nil {
+		t.Fatal("out-of-range priority accepted")
+	}
 }
