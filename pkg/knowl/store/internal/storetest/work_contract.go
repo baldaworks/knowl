@@ -26,15 +26,16 @@ const (
 // WorkHarness supplies engine-specific lifecycle and fault controls to the
 // shared resumable-work contract.
 type WorkHarness struct {
-	Priority           func(*testing.T, knowl.OperationID) int
-	Store              app.OperationStore
-	OpenPeer           func(t *testing.T) app.OperationStore
-	Expire             func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
-	ReadyNow           func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
-	WorkAttempts       func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID) int
-	CorruptDiagnostics func(t *testing.T, id knowl.OperationID, payload string)
-	IsConflict         func(error) bool
-	Scope              knowl.ScopeRef
+	InvalidateDescriptor func(*testing.T, knowl.OperationID)
+	Priority             func(*testing.T, knowl.OperationID) int
+	Store                app.OperationStore
+	OpenPeer             func(t *testing.T) app.OperationStore
+	Expire               func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
+	ReadyNow             func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
+	WorkAttempts         func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID) int
+	CorruptDiagnostics   func(t *testing.T, id knowl.OperationID, payload string)
+	IsConflict           func(error) bool
+	Scope                knowl.ScopeRef
 }
 
 // RunWorkContract verifies the observable resumable-work behavior shared by
@@ -44,6 +45,37 @@ func RunWorkContract(t *testing.T, harness WorkHarness) {
 	if harness.Store == nil || harness.OpenPeer == nil || harness.Expire == nil || harness.ReadyNow == nil || harness.WorkAttempts == nil || harness.CorruptDiagnostics == nil || harness.IsConflict == nil || harness.Scope == "" {
 		t.Fatal("resumable-work harness is incomplete")
 	}
+
+	t.Run("priority_across_candidate_pages", func(t *testing.T) {
+		scope := childScope(harness.Scope, "pages")
+		reserve := func(name string, at int64, priority knowl.SourcePriority) knowl.OperationID {
+			t.Helper()
+			key, meta := Fixture(scope, name, time.Unix(at, 0))
+			meta.Priority = priority
+			job, err := harness.Store.Reserve(t.Context(), key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return job.ID
+		}
+		normal := reserve("normal", 1, knowl.SourcePriorityNormal)
+		for i := range 101 {
+			reserve(fmt.Sprintf("normal-%03d", i), 2, knowl.SourcePriorityNormal)
+			id := reserve(fmt.Sprintf("invalid-%03d", i), 3, knowl.SourcePriorityHigh)
+			harness.InvalidateDescriptor(t, id)
+		}
+		high := reserve("valid-high", 4, knowl.SourcePriorityHigh)
+		ready, err := harness.Store.ResumeReady(t.Context(), scope, 2)
+		if err != nil || !reflect.DeepEqual(ready, []knowl.OperationID{high, normal}) {
+			t.Fatalf("ready=%v err=%v", ready, err)
+		}
+		for i, want := range []knowl.OperationID{high, normal} {
+			claim, err := harness.Store.ClaimReady(t.Context(), scope, futureLease(fmt.Sprintf("page-%d", i)))
+			if err != nil || claim.Operation.ID != want {
+				t.Fatalf("claim=%q want=%q err=%v", claim.Operation.ID, want, err)
+			}
+		}
+	})
 
 	t.Run("first_reservation_captures_priority", func(t *testing.T) {
 		for i, priority := range []knowl.SourcePriority{knowl.SourcePriorityNormal, knowl.SourcePriorityHigh} {
@@ -653,4 +685,26 @@ func CheckPriorityMigration(t *testing.T, db *sql.DB, upgrade func()) {
 	if _, err := db.ExecContext(t.Context(), `UPDATE knowl_operations SET work_priority=2 WHERE operation_id='old-job'`); err == nil {
 		t.Fatal("out-of-range priority accepted")
 	}
+}
+
+// InsertLegacyReservation writes a source operation using the pre-priority schema.
+func InsertLegacyReservation(t *testing.T, db *sql.DB, key knowl.OperationKey, meta knowl.OperationMeta, timestamp any) knowl.OperationID {
+	t.Helper()
+	id, err := app.SourceOperationID(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := ""
+	if meta.AcceptedSource.SourceDocument != (knowl.SourceDocument{}) {
+		encoded, err := json.Marshal(meta.AcceptedSource.SourceDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc = string(encoded)
+	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO knowl_operations(operation_id,scope,source_adapter,source_id,source_version,source_digest,schema_digest,status,created_at,updated_at,work_ready_at,accepted_media_type,source_manifest_ref,accepted_source_document,schema_version,schema_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$9,$10,$11,$12,$13,$14)`, id, key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.Version.Digest, meta.SchemaDigest, knowl.StatusReceived, timestamp, meta.AcceptedSource.MediaType, meta.AcceptedSource.ManifestRef, doc, meta.Schema.Version, meta.Schema.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

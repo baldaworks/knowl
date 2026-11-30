@@ -197,6 +197,12 @@ func runStoreContract(t *testing.T, dsn string) {
 
 	scope := knowl.ScopeRef("test_" + strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
 	storetest.RunWorkContract(t, storetest.WorkHarness{
+		InvalidateDescriptor: func(t *testing.T, id knowl.OperationID) {
+			t.Helper()
+			if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_operations SET accepted_source_document='invalid' WHERE operation_id=$1", id); err != nil {
+				t.Fatal(err)
+			}
+		},
 		Priority: func(t *testing.T, id knowl.OperationID) int {
 			t.Helper()
 			var value int
