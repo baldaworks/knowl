@@ -36,17 +36,47 @@ func (store *Store) Reserve(ctx context.Context, key knowl.OperationKey, meta kn
 			return app.OperationReservation{}, err
 		}
 	}
+	priority, err := operationpayload.WorkPriority(meta.Priority)
+	if err != nil {
+		return app.OperationReservation{}, err
+	}
 	encodedSourceDocument, err := encodeAcceptedSourceDocument(descriptor.Source.SourceDocument)
 	if err != nil {
 		return app.OperationReservation{}, err
 	}
-	var existingID, existingDigest, existingSourceDocument string
-	err = store.db.QueryRowContext(ctx, `
+	now := meta.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	insert, err := store.db.ExecContext(ctx, `
+		INSERT INTO knowl_operations (
+			operation_id, scope, source_adapter, source_id, source_version, source_digest,
+			schema_digest, status, created_at, updated_at, accepted_media_type,
+			source_manifest_ref, accepted_source_document, schema_version, schema_snapshot, work_ready_at,
+			maintenance_generation, configured_source_id, created_at_sort, work_priority
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(scope,source_adapter,source_id,source_version,maintenance_generation) DO NOTHING`,
+		operationID, key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.Version.Digest,
+		meta.SchemaDigest, knowl.StatusReceived, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
+		descriptor.Source.MediaType, descriptor.Source.ManifestRef, encodedSourceDocument, descriptor.Schema.Version,
+		nullBytes(descriptor.Schema.Content), now.Format(time.RFC3339Nano), key.MaintenanceGeneration, operationlist.SourceID(encodedSourceDocument), operationlist.SortTime(now), priority)
+	if err != nil {
+		return app.OperationReservation{}, fmt.Errorf("reserve operation: %w", err)
+	}
+	created, err := insert.RowsAffected()
+	if err != nil {
+		return app.OperationReservation{}, fmt.Errorf("inspect reservation: %w", err)
+	}
+	if created == 0 {
+		var existingID, existingDigest, existingSourceDocument string
+		err = store.db.QueryRowContext(ctx, `
 		SELECT operation_id, source_digest, accepted_source_document
 		FROM knowl_operations
 		WHERE scope = ? AND source_adapter = ? AND source_id = ? AND source_version = ? AND maintenance_generation = ?`,
-		key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.MaintenanceGeneration).Scan(&existingID, &existingDigest, &existingSourceDocument)
-	if err == nil {
+			key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.MaintenanceGeneration).Scan(&existingID, &existingDigest, &existingSourceDocument)
+		if err != nil {
+			return app.OperationReservation{}, fmt.Errorf("read existing reservation: %w", err)
+		}
+
 		if existingDigest != key.Version.Digest {
 			return app.OperationReservation{}, ErrConflict
 		}
@@ -66,27 +96,6 @@ func (store *Store) Reserve(ctx context.Context, key knowl.OperationKey, meta kn
 			}
 		}
 		return app.OperationReservation{Operation: operation, Descriptor: descriptor}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return app.OperationReservation{}, fmt.Errorf("inspect existing operation: %w", err)
-	}
-	now := meta.CreatedAt
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	_, err = store.db.ExecContext(ctx, `
-		INSERT INTO knowl_operations (
-			operation_id, scope, source_adapter, source_id, source_version, source_digest,
-			schema_digest, status, created_at, updated_at, accepted_media_type,
-			source_manifest_ref, accepted_source_document, schema_version, schema_snapshot, work_ready_at,
-			maintenance_generation, configured_source_id, created_at_sort
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		operationID, key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.Version.Digest,
-		meta.SchemaDigest, knowl.StatusReceived, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano),
-		descriptor.Source.MediaType, descriptor.Source.ManifestRef, encodedSourceDocument, descriptor.Schema.Version,
-		nullBytes(descriptor.Schema.Content), now.Format(time.RFC3339Nano), key.MaintenanceGeneration, operationlist.SourceID(encodedSourceDocument), operationlist.SortTime(now))
-	if err != nil {
-		return app.OperationReservation{}, fmt.Errorf("reserve operation: %w", err)
 	}
 	operation, readErr := store.Operation(ctx, key.Scope, operationID)
 	return app.OperationReservation{Operation: operation, Descriptor: descriptor, New: true}, readErr

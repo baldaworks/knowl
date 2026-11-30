@@ -301,7 +301,7 @@ func (service *Service) candidateFromAccepted(ctx context.Context, source knowl.
 	maintenanceReady := true
 	if textual {
 		reservation, reserveErr := service.maintenance.ReserveAccepted(ctx, app.AcceptedMaintenanceRequest{
-			Source: accepted, SourceDocument: document, ContentType: accepted.MediaType,
+			Source: accepted, SourceDocument: document, ContentType: accepted.MediaType, Priority: source.Priority,
 			PreviousMaintenanceRevision: state.MaintenanceRevision,
 			PreviousOperationID:         state.MaintenanceOperationID,
 			PreviousGeneration:          state.MaintenanceGeneration,

@@ -67,6 +67,10 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 	normalized := make([]domain.Source, 0, len(sources))
 	seen := make(map[domain.SourceID]struct{}, len(sources))
 	for _, source := range sources {
+		source.Priority, err = app.NormalizeSourcePriority(source.Priority)
+		if err != nil {
+			return nil, fmt.Errorf("source %q priority: %w", source.ID, err)
+		}
 		if err := app.ValidateSourceID(source.ID); err != nil {
 			return nil, fmt.Errorf("source %q has an invalid id: %w", source.ID, err)
 		}

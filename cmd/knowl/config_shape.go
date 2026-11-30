@@ -121,12 +121,13 @@ type OperatorConfig struct {
 
 // SourceConfig configures one named authoritative knowledge source.
 type SourceConfig struct {
-	ID         knowltypes.SourceID     `mapstructure:"id"`
-	Type       knowltypes.SourceType   `mapstructure:"type"`
-	Enabled    *bool                   `mapstructure:"enabled"`
-	Filesystem *FilesystemSourceConfig `mapstructure:"filesystem"`
-	Git        *GitSourceConfig        `mapstructure:"git"`
-	Sync       SourceSyncConfig        `mapstructure:"sync"`
+	Priority   knowltypes.SourcePriority `mapstructure:"priority"`
+	ID         knowltypes.SourceID       `mapstructure:"id"`
+	Type       knowltypes.SourceType     `mapstructure:"type"`
+	Enabled    *bool                     `mapstructure:"enabled"`
+	Filesystem *FilesystemSourceConfig   `mapstructure:"filesystem"`
+	Git        *GitSourceConfig          `mapstructure:"git"`
+	Sync       SourceSyncConfig          `mapstructure:"sync"`
 }
 
 // ScopeConfig declares one public knowledge scope and its owned sources.
@@ -177,12 +178,13 @@ type SourceSyncConfig struct {
 }
 
 type rawSourceConfig struct {
-	ID         knowltypes.SourceID     `mapstructure:"id"`
-	Type       knowltypes.SourceType   `mapstructure:"type"`
-	Enabled    *bool                   `mapstructure:"enabled"`
-	Filesystem *FilesystemSourceConfig `mapstructure:"filesystem"`
-	Git        *GitSourceConfig        `mapstructure:"git"`
-	Sync       rawSourceSyncConfig     `mapstructure:"sync"`
+	Priority   *knowltypes.SourcePriority `mapstructure:"priority"`
+	ID         knowltypes.SourceID        `mapstructure:"id"`
+	Type       knowltypes.SourceType      `mapstructure:"type"`
+	Enabled    *bool                      `mapstructure:"enabled"`
+	Filesystem *FilesystemSourceConfig    `mapstructure:"filesystem"`
+	Git        *GitSourceConfig           `mapstructure:"git"`
+	Sync       rawSourceSyncConfig        `mapstructure:"sync"`
 }
 
 type rawScopeConfig struct {
@@ -318,8 +320,16 @@ func normalizeSourceConfigs(configs []rawSourceConfig) ([]SourceConfig, error) {
 		if err != nil {
 			return nil, fmt.Errorf("source %q sync.max_documents: %w", config.ID, err)
 		}
+		priority := knowltypes.SourcePriorityNormal
+		if config.Priority != nil {
+			priority = *config.Priority
+			if priority != knowltypes.SourcePriorityNormal && priority != knowltypes.SourcePriorityHigh {
+				return nil, fmt.Errorf("source %q priority: %w", config.ID, app.ErrSourceInvalid)
+			}
+		}
 		normalized = append(normalized, SourceConfig{
-			ID: config.ID, Type: config.Type, Enabled: config.Enabled,
+			Priority: priority,
+			ID:       config.ID, Type: config.Type, Enabled: config.Enabled,
 			Filesystem: config.Filesystem, Git: config.Git,
 			Sync: SourceSyncConfig{
 				OnStart: config.Sync.OnStart, Interval: config.Sync.Interval,

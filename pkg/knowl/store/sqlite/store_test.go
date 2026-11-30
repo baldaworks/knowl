@@ -79,6 +79,21 @@ func TestResumableWorkContract(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	storetest.RunWorkContract(t, storetest.WorkHarness{
+		InvalidateDescriptor: func(t *testing.T, id knowl.OperationID) {
+			t.Helper()
+			if _, err := store.db.ExecContext(t.Context(), "UPDATE knowl_operations SET accepted_source_document='invalid' WHERE operation_id=?", id); err != nil {
+				t.Fatal(err)
+			}
+		},
+		Priority: func(t *testing.T, id knowl.OperationID) int {
+			t.Helper()
+			var value int
+			if err := store.db.QueryRowContext(t.Context(), "SELECT work_priority FROM knowl_operations WHERE operation_id=?", id).Scan(&value); err != nil {
+				t.Fatal(err)
+			}
+			return value
+		},
+
 		Store: store,
 		OpenPeer: func(t *testing.T) app.OperationStore {
 			t.Helper()

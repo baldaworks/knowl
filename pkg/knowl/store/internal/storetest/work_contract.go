@@ -4,10 +4,12 @@ package storetest
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,14 +27,16 @@ const (
 // WorkHarness supplies engine-specific lifecycle and fault controls to the
 // shared resumable-work contract.
 type WorkHarness struct {
-	Store              app.OperationStore
-	OpenPeer           func(t *testing.T) app.OperationStore
-	Expire             func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
-	ReadyNow           func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
-	WorkAttempts       func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID) int
-	CorruptDiagnostics func(t *testing.T, id knowl.OperationID, payload string)
-	IsConflict         func(error) bool
-	Scope              knowl.ScopeRef
+	InvalidateDescriptor func(*testing.T, knowl.OperationID)
+	Priority             func(*testing.T, knowl.OperationID) int
+	Store                app.OperationStore
+	OpenPeer             func(t *testing.T) app.OperationStore
+	Expire               func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
+	ReadyNow             func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
+	WorkAttempts         func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID) int
+	CorruptDiagnostics   func(t *testing.T, id knowl.OperationID, payload string)
+	IsConflict           func(error) bool
+	Scope                knowl.ScopeRef
 }
 
 // RunWorkContract verifies the observable resumable-work behavior shared by
@@ -42,6 +46,146 @@ func RunWorkContract(t *testing.T, harness WorkHarness) {
 	if harness.Store == nil || harness.OpenPeer == nil || harness.Expire == nil || harness.ReadyNow == nil || harness.WorkAttempts == nil || harness.CorruptDiagnostics == nil || harness.IsConflict == nil || harness.Scope == "" {
 		t.Fatal("resumable-work harness is incomplete")
 	}
+
+	t.Run("priority_across_candidate_pages", func(t *testing.T) {
+		scope := childScope(harness.Scope, "pages")
+		reserve := func(name string, at int64, priority knowl.SourcePriority) knowl.OperationID {
+			t.Helper()
+			key, meta := Fixture(scope, name, time.Unix(at, 0))
+			meta.Priority = priority
+			job, err := harness.Store.Reserve(t.Context(), key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return job.ID
+		}
+		normal := reserve("normal", 1, knowl.SourcePriorityNormal)
+		for i := range 101 {
+			reserve(fmt.Sprintf("normal-%03d", i), 2, knowl.SourcePriorityNormal)
+			id := reserve(fmt.Sprintf("invalid-%03d", i), 3, knowl.SourcePriorityHigh)
+			harness.InvalidateDescriptor(t, id)
+		}
+		high := reserve("valid-high", 4, knowl.SourcePriorityHigh)
+		ready, err := harness.Store.ResumeReady(t.Context(), scope, 2)
+		if err != nil || !reflect.DeepEqual(ready, []knowl.OperationID{high, normal}) {
+			t.Fatalf("ready=%v err=%v", ready, err)
+		}
+		for i, want := range []knowl.OperationID{high, normal} {
+			claim, err := harness.Store.ClaimReady(t.Context(), scope, futureLease(fmt.Sprintf("page-%d", i)))
+			if err != nil || claim.Operation.ID != want {
+				t.Fatalf("claim=%q want=%q err=%v", claim.Operation.ID, want, err)
+			}
+		}
+	})
+
+	t.Run("priority_retry_lease_and_terminal", func(t *testing.T) {
+		ctx := t.Context()
+		scope := childScope(harness.Scope, "retry-priority")
+		reserve := func(name string, priority knowl.SourcePriority, at int64) app.OperationReservation {
+			t.Helper()
+			key, meta := Fixture(scope, name, time.Unix(at, 0))
+			meta.Priority = priority
+			res, err := harness.Store.Reserve(ctx, key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		claim := func(want knowl.OperationID, token string) knowl.WorkClaim {
+			t.Helper()
+			got, err := harness.Store.ClaimReady(ctx, scope, futureLease(token))
+			if err != nil || got.Operation.ID != want {
+				t.Fatalf("claim %s = %q, want %q, err=%v", token, got.Operation.ID, want, err)
+			}
+			return got
+		}
+		retry := func(job knowl.WorkClaim) {
+			t.Helper()
+			failure := knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason, OperationID: string(job.Operation.ID)}
+			if err := harness.Store.ScheduleRetry(ctx, scope, job.Operation.ID, job.Lease.Token, failure, time.Now().Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ordinary := reserve("first", knowl.SourcePriorityNormal, 1)
+		held := claim(ordinary.ID, "ordinary-held")
+		urgent := reserve("second", knowl.SourcePriorityHigh, 2)
+		if err := harness.Store.RenewClaim(ctx, scope, ordinary.ID, held.Lease.Token, futureLease("still-held")); err != nil {
+			t.Fatal(err)
+		}
+		firstHigh := claim(urgent.ID, "high-initial")
+		retry(firstHigh)
+		// Replay both reservations after their source's priority changes.
+		reserve("first", knowl.SourcePriorityHigh, 1)
+		reserve("second", knowl.SourcePriorityNormal, 2)
+		eligible := reserve("third", knowl.SourcePriorityNormal, 3)
+		normal := claim(eligible.ID, "normal-while-delayed")
+		retry(normal)
+		reserve("third", knowl.SourcePriorityHigh, 3)
+		harness.ReadyNow(t, scope, urgent.ID)
+		harness.ReadyNow(t, scope, eligible.ID)
+		highRetry := claim(urgent.ID, "high-retry")
+		harness.Expire(t, scope, urgent.ID)
+		highReclaimed := claim(urgent.ID, "high-reclaimed")
+		if highRetry.Operation.WorkAttempt != 2 || highReclaimed.Operation.WorkAttempt != 3 {
+			t.Fatalf("high retry/reclaim attempts=%d/%d", highRetry.Operation.WorkAttempt, highReclaimed.Operation.WorkAttempt)
+		}
+		if err := harness.Store.FailClaim(ctx, scope, urgent.ID, highReclaimed.Lease.Token, knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason, OperationID: string(urgent.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		freshHigh := reserve("fourth", knowl.SourcePriorityHigh, 4)
+		claim(freshHigh.ID, "new-high")
+		got := claim(eligible.ID, "normal-retry")
+		if got.Operation.WorkAttempt != 2 {
+			t.Fatalf("normal retry attempt=%d", got.Operation.WorkAttempt)
+		}
+	})
+	t.Run("tie_break_by_operation_id_in_each_tier", func(t *testing.T) {
+		scope := childScope(harness.Scope, "ties")
+		var want []knowl.OperationID
+		for _, priority := range []knowl.SourcePriority{knowl.SourcePriorityHigh, knowl.SourcePriorityNormal} {
+			var tier []knowl.OperationID
+			for _, suffix := range []string{"z", "a"} {
+				key, meta := Fixture(scope, string(priority)+suffix, time.Unix(1, 0))
+				meta.Priority = priority
+				job, err := harness.Store.Reserve(t.Context(), key, meta)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tier = append(tier, job.ID)
+			}
+			slices.Sort(tier)
+			want = append(want, tier...)
+		}
+		got, err := harness.Store.ResumeReady(t.Context(), scope, len(want))
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("ready=%v, want=%v err=%v", got, want, err)
+		}
+		for i, id := range want {
+			got, err := harness.Store.ClaimReady(t.Context(), scope, futureLease(fmt.Sprintf("tie-%d", i)))
+			if err != nil || got.Operation.ID != id {
+				t.Fatalf("claim=%q, want=%q, err=%v", got.Operation.ID, id, err)
+			}
+		}
+	})
+	t.Run("first_reservation_captures_priority", func(t *testing.T) {
+		for i, priority := range []knowl.SourcePriority{knowl.SourcePriorityNormal, knowl.SourcePriorityHigh} {
+			key, meta := Fixture(childScope(harness.Scope, "capture"), fmt.Sprintf("source-%d", i), time.Now())
+			meta.Priority = priority
+			first, err := harness.Store.Reserve(t.Context(), key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				meta.Priority = knowl.SourcePriorityHigh
+			} else {
+				meta.Priority = knowl.SourcePriorityNormal
+			}
+			replay, err := harness.OpenPeer(t).Reserve(t.Context(), key, meta)
+			if err != nil || replay.New || replay.ID != first.ID || harness.Priority(t, first.ID) != i {
+				t.Fatalf("replay %q initial priority %q error %v", replay.ID, priority, err)
+			}
+		}
+	})
 
 	t.Run("reservation_replay_durability_and_redaction", func(t *testing.T) {
 		ctx := context.Background()
@@ -610,4 +754,67 @@ func futureLease(token string) knowl.WorkLease {
 
 func digest(content []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(content))
+}
+
+// CheckPriorityMigration verifies an existing lease and queue state survive the upgrade.
+func CheckPriorityMigration(t *testing.T, db *sql.DB, store app.OperationStore, upgrade func()) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `INSERT INTO knowl_operations
+ (operation_id,scope,source_adapter,source_id,source_version,source_digest,schema_digest,status,work_attempt,work_lease_token,created_at,updated_at,work_ready_at)
+ VALUES ('old-job','legacy','fixture','doc','v1','digest','schema','received',3,'existing-lease',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, meta := Fixture("legacy-queue", "work-before-migration", time.Unix(1, 0).UTC())
+	oldID := InsertLegacyReservation(t, db, key, meta, meta.CreatedAt.Format(time.RFC3339Nano))
+	upgrade()
+	meta.Priority = knowl.SourcePriorityHigh
+	replay, err := store.Reserve(t.Context(), key, meta)
+	if err != nil || replay.New || replay.ID != oldID {
+		t.Fatalf("legacy replay=%q err=%v", replay.ID, err)
+	}
+	key, meta = Fixture("legacy-queue", "new-work", time.Unix(2, 0))
+	meta.Priority = knowl.SourcePriorityHigh
+	newJob, err := store.Reserve(t.Context(), key, meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []knowl.OperationID{newJob.ID, oldID} {
+		claim, err := store.ClaimReady(t.Context(), key.Scope, futureLease("legacy-"+string(want)))
+		if err != nil || claim.Operation.ID != want {
+			t.Fatalf("legacy queue claim=%q want=%q err=%v", claim.Operation.ID, want, err)
+		}
+	}
+
+	var priority, attempts int
+	var status, lease string
+	err = db.QueryRowContext(t.Context(), `SELECT work_priority,work_attempt,status,work_lease_token FROM knowl_operations WHERE operation_id='old-job'`).Scan(&priority, &attempts, &status, &lease)
+	if err != nil || priority != 0 || attempts != 3 || status != "received" || lease != "existing-lease" {
+		t.Fatalf("migrated operation priority=%d attempts=%d status=%q lease=%q error=%v", priority, attempts, status, lease, err)
+	}
+	if _, err := db.ExecContext(t.Context(), `UPDATE knowl_operations SET work_priority=2 WHERE operation_id='old-job'`); err == nil {
+		t.Fatal("out-of-range priority accepted")
+	}
+}
+
+// InsertLegacyReservation writes a source operation using the pre-priority schema.
+func InsertLegacyReservation(t *testing.T, db *sql.DB, key knowl.OperationKey, meta knowl.OperationMeta, timestamp any) knowl.OperationID {
+	t.Helper()
+	id, err := app.SourceOperationID(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := ""
+	if meta.AcceptedSource.SourceDocument != (knowl.SourceDocument{}) {
+		encoded, err := json.Marshal(meta.AcceptedSource.SourceDocument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc = string(encoded)
+	}
+	_, err = db.ExecContext(t.Context(), `INSERT INTO knowl_operations(operation_id,scope,source_adapter,source_id,source_version,source_digest,schema_digest,status,created_at,updated_at,work_ready_at,accepted_media_type,source_manifest_ref,accepted_source_document,schema_version,schema_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$9,$10,$11,$12,$13,$14)`, id, key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version, key.Version.Digest, meta.SchemaDigest, knowl.StatusReceived, timestamp, meta.AcceptedSource.MediaType, meta.AcceptedSource.ManifestRef, doc, meta.Schema.Version, meta.Schema.Content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

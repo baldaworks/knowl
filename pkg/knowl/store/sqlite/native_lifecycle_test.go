@@ -52,13 +52,13 @@ func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
 		t.Fatalf("prior=%v err=%v", state, err)
 	}
 	provider := nativeMigrationProvider(t, store.db)
+	if _, err := store.Reserve(t.Context(), knowl.OperationKey{Scope: snapshot.Scope, Source: knowl.SourceRef{Adapter: testFixture, ID: "lifecycle-operation"}, Version: knowl.SourceVersion{Version: "1", Digest: "lifecycle-operation"}}, knowl.OperationMeta{SchemaDigest: testSchemaDigest}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := provider.DownTo(t.Context(), 25); err != nil {
 		t.Fatal(err)
 	}
 	insertLegacyNativeFixture(t, store, snapshot.Scope, *state, chunks)
-	if _, err := store.Reserve(t.Context(), knowl.OperationKey{Scope: snapshot.Scope, Source: knowl.SourceRef{Adapter: testFixture, ID: "lifecycle-operation"}, Version: knowl.SourceVersion{Version: "1", Digest: "lifecycle-operation"}}, knowl.OperationMeta{SchemaDigest: testSchemaDigest}); err != nil {
-		t.Fatal(err)
-	}
 	for _, statement := range []string{
 		`INSERT INTO knowl_sources(scope,source_id,source_type,config_digest,created_at,updated_at) VALUES('native-search','lifecycle-source','fixture','config','before','before')`,
 		`INSERT INTO knowl_source_documents(scope,source_id,document_id,revision,accepted_source,last_seen_run_id,created_at,updated_at) VALUES('native-search','lifecycle-source','lifecycle-document','1','{"raw":"retained"}','run','before','before')`,
@@ -85,7 +85,7 @@ func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
 	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	assertNativeMigrationState(t, provider, store.db, 30, 0, 0, 1)
+	assertNativeMigrationState(t, provider, store.db, 31, 0, 0, 1)
 	if !reflect.DeepEqual(before, nativeAuthoritativeRows(t, store.db)) {
 		t.Fatal("migration changed authoritative page/raw/source/operation rows")
 	}

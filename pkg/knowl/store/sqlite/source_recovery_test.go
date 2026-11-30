@@ -121,7 +121,7 @@ VALUES ('migration', 'wiki-filesystem', ?, ?, ?, ?, 3, ?, 1, ?, ?, ?, ?, ?, ?, ?
 	if _, err := provider.DownTo(t.Context(), 27); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(t.Context(), 28); err != nil {
+	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	storetest.RunSourceLifecycleRecoveryContract(t, recoveryHarness(t, store))

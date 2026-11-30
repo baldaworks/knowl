@@ -11,14 +11,13 @@ import (
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/operationpayload"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/readywork"
 	"github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
 const maxWorkScanLimit = 100
 
-type rowScanner interface {
-	Scan(dest ...any) error
-}
+type rowScanner = readywork.Row
 
 // Execution returns the validated durable descriptor for one scoped operation.
 func (store *Store) Execution(ctx context.Context, scope knowl.ScopeRef, id knowl.OperationID) (knowl.ExecutionDescriptor, error) {
@@ -35,7 +34,7 @@ func (store *Store) Execution(ctx context.Context, scope knowl.ScopeRef, id know
 	if err != nil {
 		return knowl.ExecutionDescriptor{}, fmt.Errorf("read execution descriptor: %w", err)
 	}
-	if err := validateStoredExecution(scope, key, descriptor); err != nil {
+	if err := readywork.Validate(scope, key, descriptor); err != nil {
 		return knowl.ExecutionDescriptor{}, err
 	}
 	return descriptor, nil
@@ -46,58 +45,49 @@ func (store *Store) ResumeReady(ctx context.Context, scope knowl.ScopeRef, limit
 	if err := validateScope(scope); err != nil {
 		return nil, err
 	}
-	limit = boundedWorkLimit(limit)
-	rows, err := store.db.QueryContext(ctx, `
-		SELECT operation_id
-		FROM knowl_operations
-		WHERE scope = $1
-		  AND status NOT IN ($2, $3)
-		  AND schema_digest <> '' AND schema_snapshot IS NOT NULL
-		  AND ((work_kind = $4 AND accepted_media_type <> '' AND source_manifest_ref <> '')
-		       OR (work_kind IN ($5, $6) AND execution_payload <> ''))
-		  AND ((work_lease_token = '' AND work_ready_at <= CURRENT_TIMESTAMP)
-		       OR (work_lease_token <> '' AND work_lease_expires_at <= CURRENT_TIMESTAMP))
-		ORDER BY CASE WHEN work_kind = $7 THEN 1 ELSE 0 END ASC,
-		         CASE WHEN work_lease_token = '' THEN work_ready_at
-		              ELSE work_lease_expires_at END ASC,
-		         operation_id ASC
-		LIMIT $8`, scope, knowl.StatusCommitted, knowl.StatusFailed, knowl.WorkSourceMaintenance, knowl.WorkHierarchy, knowl.WorkSourceRetirementPage, knowl.WorkSourceRetirementPage, maxWorkScanLimit)
+	descriptors, err := selectReady(ctx, store.db, scope, boundedWorkLimit(limit), true, false)
 	if err != nil {
-		return nil, fmt.Errorf("inspect ready operations: %w", err)
+		return nil, err
 	}
-	var candidates []knowl.OperationID
-	for rows.Next() {
-		var id knowl.OperationID
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan ready operation: %w", err)
-		}
-		candidates = append(candidates, id)
+	ids := make([]knowl.OperationID, len(descriptors))
+	for i, descriptor := range descriptors {
+		ids[i] = descriptor.OperationID
 	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close ready operations: %w", err)
+	return ids, nil
+}
+
+func selectReady(ctx context.Context, db readywork.Queryer, scope knowl.ScopeRef, limit int, retirementLast, lock bool) ([]knowl.ExecutionDescriptor, error) {
+	const descriptorColumns = `operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
+        accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot`
+	const selectCandidates = `SELECT ` + descriptorColumns + `,
+        priority_rank, retirement_rank, due_at, operation_id
+ FROM (SELECT ` + descriptorColumns + `, -work_priority AS priority_rank,
+       CASE WHEN $7 AND work_kind = $6 THEN 1 ELSE 0 END AS retirement_rank,
+       CASE WHEN work_lease_token = '' THEN work_ready_at ELSE work_lease_expires_at END AS due_at
+       FROM knowl_operations
+       WHERE scope = $1 AND status NOT IN ($2, $3)
+       AND schema_digest <> '' AND schema_snapshot IS NOT NULL
+       AND ((work_kind = $4 AND accepted_media_type <> '' AND source_manifest_ref <> '')
+         OR (work_kind IN ($5, $6) AND execution_payload <> ''))
+ ) AS candidates
+ WHERE due_at <= CURRENT_TIMESTAMP
+ AND (priority_rank, retirement_rank, due_at, operation_id) > ($8, $9, $10, $11)
+ ORDER BY priority_rank, retirement_rank, due_at, operation_id LIMIT $12`
+	query := selectCandidates
+	if lock {
+		query += " FOR UPDATE SKIP LOCKED"
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate ready operations: %w", err)
-	}
-	ready := make([]knowl.OperationID, 0, minInt(limit, len(candidates)))
-	for _, id := range candidates {
-		if _, err := store.Execution(ctx, scope, id); err != nil {
-			if errors.Is(err, app.ErrExecutionDescriptorUnavailable) {
-				continue
-			}
-			return nil, err
-		}
-		ready = append(ready, id)
-		if len(ready) == limit {
-			break
-		}
-	}
-	return ready, nil
+	args := []any{scope, knowl.StatusCommitted, knowl.StatusFailed, knowl.WorkSourceMaintenance, knowl.WorkHierarchy, knowl.WorkSourceRetirementPage, retirementLast}
+	return readywork.Select(ctx, db, query, args, limit, scanExecution)
 }
 
 // ClaimReady atomically grants a work lease using database-level row locking.
 func (store *Store) ClaimReady(ctx context.Context, scope knowl.ScopeRef, lease knowl.WorkLease) (knowl.WorkClaim, error) {
+	return store.ClaimReadyOrdered(ctx, scope, lease, false)
+}
+
+// ClaimReadyOrdered can prefer non-retirement work within a priority tier.
+func (store *Store) ClaimReadyOrdered(ctx context.Context, scope knowl.ScopeRef, lease knowl.WorkLease, retirementLast bool) (knowl.WorkClaim, error) {
 	if err := validateScope(scope); err != nil {
 		return knowl.WorkClaim{}, err
 	}
@@ -112,53 +102,15 @@ func (store *Store) ClaimReady(ctx context.Context, scope knowl.ScopeRef, lease 
 	if !lease.ExpiresAt.After(time.Now().UTC()) {
 		return knowl.WorkClaim{}, app.ErrWorkLeaseConflict
 	}
-	rows, err := tx.QueryContext(ctx, `
-			SELECT operation_id, scope, work_kind, execution_payload, source_adapter, source_id, source_version, source_digest, maintenance_generation,
-			       accepted_media_type, source_manifest_ref, accepted_source_document, schema_digest, schema_version, schema_snapshot
-		FROM knowl_operations
-		WHERE scope = $1
-		  AND status NOT IN ($2, $3)
-		  AND schema_digest <> '' AND schema_snapshot IS NOT NULL
-			  AND ((work_kind = $4 AND accepted_media_type <> '' AND source_manifest_ref <> '')
-			       OR (work_kind IN ($5, $6) AND execution_payload <> ''))
-		  AND ((work_lease_token = '' AND work_ready_at <= CURRENT_TIMESTAMP)
-		       OR (work_lease_token <> '' AND work_lease_expires_at <= CURRENT_TIMESTAMP))
-		ORDER BY CASE WHEN work_lease_token = '' THEN work_ready_at
-		              ELSE work_lease_expires_at END ASC,
-		         operation_id ASC
-			LIMIT $7
-			FOR UPDATE SKIP LOCKED`, scope, knowl.StatusCommitted, knowl.StatusFailed, knowl.WorkSourceMaintenance, knowl.WorkHierarchy, knowl.WorkSourceRetirementPage, maxWorkScanLimit)
+	candidates, err := selectReady(ctx, tx, scope, 1, retirementLast, true)
 	if err != nil {
-		return knowl.WorkClaim{}, fmt.Errorf("select ready operation: %w", err)
+		return knowl.WorkClaim{}, err
 	}
-	var id knowl.OperationID
-	var descriptor knowl.ExecutionDescriptor
-	for rows.Next() {
-		candidate, key, scanErr := scanExecution(rows)
-		if scanErr != nil {
-			_ = rows.Close()
-			return knowl.WorkClaim{}, fmt.Errorf("scan ready descriptor: %w", scanErr)
-		}
-		if validationErr := validateStoredExecution(scope, key, candidate); validationErr != nil {
-			if errors.Is(validationErr, app.ErrExecutionDescriptorUnavailable) {
-				continue
-			}
-			_ = rows.Close()
-			return knowl.WorkClaim{}, validationErr
-		}
-		id = candidate.OperationID
-		descriptor = candidate
-		break
-	}
-	if closeErr := rows.Close(); closeErr != nil {
-		return knowl.WorkClaim{}, fmt.Errorf("close ready operation candidates: %w", closeErr)
-	}
-	if err := rows.Err(); err != nil {
-		return knowl.WorkClaim{}, fmt.Errorf("iterate ready operation candidates: %w", err)
-	}
-	if id == "" {
+	if len(candidates) == 0 {
 		return knowl.WorkClaim{}, app.ErrNoReadyOperation
 	}
+	descriptor := candidates[0]
+	id := descriptor.OperationID
 	result, err := tx.ExecContext(ctx, `
 		UPDATE knowl_operations
 		SET work_attempt = work_attempt + 1, retry_attempt = retry_attempt + 1,
@@ -226,7 +178,7 @@ func (store *Store) ClaimOperation(ctx context.Context, scope knowl.ScopeRef, id
 	if err != nil {
 		return knowl.WorkClaim{}, fmt.Errorf("read targeted work descriptor: %w", err)
 	}
-	if err := validateStoredExecution(scope, key, descriptor); err != nil {
+	if err := readywork.Validate(scope, key, descriptor); err != nil {
 		return knowl.WorkClaim{}, err
 	}
 	result, err := tx.ExecContext(ctx, `
@@ -396,16 +348,17 @@ func (store *Store) DescriptorFailures(ctx context.Context, scope knowl.ScopeRef
 	return failures, nil
 }
 
-func scanExecution(scanner rowScanner) (knowl.ExecutionDescriptor, knowl.OperationKey, error) {
+func scanExecution(scanner rowScanner, cursor ...any) (knowl.ExecutionDescriptor, knowl.OperationKey, error) {
 	var descriptor knowl.ExecutionDescriptor
 	var key knowl.OperationKey
 	var kindText, payload, sourceDocument, schemaDigest, schemaVersion string
 	var schemaSnapshot []byte
-	if err := scanner.Scan(
+	columns := []any{
 		&descriptor.OperationID, &key.Scope, &kindText, &payload, &key.Source.Adapter, &key.Source.ID,
 		&key.Version.Version, &key.Version.Digest, &key.MaintenanceGeneration, &descriptor.Source.MediaType,
 		&descriptor.Source.ManifestRef, &sourceDocument, &schemaDigest, &schemaVersion, &schemaSnapshot,
-	); err != nil {
+	}
+	if err := scanner.Scan(append(columns, cursor...)...); err != nil {
 		return knowl.ExecutionDescriptor{}, knowl.OperationKey{}, err
 	}
 	kind, err := operationpayload.Kind(kindText)
@@ -483,13 +436,6 @@ func operationFromScanner(scanner rowScanner, scope knowl.ScopeRef) (knowl.Opera
 		return knowl.Operation{}, err
 	}
 	return operation, nil
-}
-
-func validateStoredExecution(scope knowl.ScopeRef, key knowl.OperationKey, descriptor knowl.ExecutionDescriptor) error {
-	if descriptor.Kind == knowl.WorkHierarchy || descriptor.Kind == knowl.WorkSourceRetirementPage {
-		return app.ValidateGenericExecutionDescriptor(scope, descriptor)
-	}
-	return app.ValidateExecutionDescriptor(key, descriptor)
 }
 
 func validateWorkLease(lease knowl.WorkLease) error {
