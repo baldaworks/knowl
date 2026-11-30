@@ -49,6 +49,7 @@ func rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, spa
 	if revisioned {
 		chunks = "knowl_dense_pages d JOIN knowl_dense_chunks c USING(scope,space,page_id,revision)"
 		digest = "d.page_digest"
+		filter += " AND d.served_chunks > 0"
 	}
 	rows, err := tx.QueryContext(ctx, `WITH queries(vector) AS (VALUES `+strings.Join(values, ",")+`),
 		scored AS MATERIALIZED (

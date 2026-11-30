@@ -16,6 +16,7 @@ type durableProjector interface {
 	PrepareDenseTarget(ctx context.Context, snapshot domain.WorkspaceSnapshot) error
 	RepairDenseTarget(ctx context.Context, scope domain.ScopeRef, snapshot func(context.Context, domain.ScopeRef) (domain.WorkspaceSnapshot, error)) error
 	DenseTargetReady(ctx context.Context, scope domain.ScopeRef) (bool, error)
+	DenseServingReady(ctx context.Context, scope domain.ScopeRef) (bool, error)
 	DenseTargetGeneration(ctx context.Context, scope domain.ScopeRef) (int64, error)
 	ProcessDenseBatch(ctx context.Context, scope domain.ScopeRef) (bool, error)
 	PublishDenseTarget(ctx context.Context, scope domain.ScopeRef, generation int64) (bool, error)
@@ -226,7 +227,7 @@ func (s *denseScheduler) strictReady(scope domain.ScopeRef) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	ready, err := s.index.DenseTargetReady(ctx, scope)
+	ready, err := s.index.DenseServingReady(ctx, scope)
 	return err == nil && ready
 }
 

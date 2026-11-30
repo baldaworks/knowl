@@ -17,14 +17,15 @@ type rowReader interface {
 
 // ReadPublication checks only the scalar publication marker within the caller's
 // lexical snapshot. Completeness and integrity are established by Publish.
-func ReadPublication(ctx context.Context, tx rowReader, scope knowl.ScopeRef, space string, dimensions int) (hybrid.ProjectionState, bool, error) {
+func ReadPublication(ctx context.Context, tx rowReader, scope knowl.ScopeRef, space string, dimensions int, serving bool) (hybrid.ProjectionState, bool, error) {
 	var state hybrid.ProjectionState
 	var ready, matching bool
-	err := tx.QueryRowContext(ctx, `SELECT t.ready, t.ready_chunks,
+	var retained int
+	err := tx.QueryRowContext(ctx, `SELECT t.ready, t.ready_chunks, t.retained_chunks,
 		CASE WHEN octet_length(t.snapshot_digest)=64 THEN t.snapshot_digest ELSE '' END,
 		COALESCE(t.snapshot_digest=p.snapshot_digest AND t.space=$1 AND t.dimensions=$2,FALSE)
 		FROM knowl_dense_targets t LEFT JOIN knowl_projection_state p ON p.scope=t.scope WHERE t.scope=$3`,
-		space, dimensions, scope).Scan(&ready, &state.ChunkCount, &state.SnapshotDigest, &matching)
+		space, dimensions, scope).Scan(&ready, &state.ChunkCount, &retained, &state.SnapshotDigest, &matching)
 	if errors.Is(err, sql.ErrNoRows) {
 		return state, false, nil
 	}
@@ -34,6 +35,11 @@ func ReadPublication(ctx context.Context, tx rowReader, scope knowl.ScopeRef, sp
 	_, digestErr := hex.DecodeString(state.SnapshotDigest)
 	if !matching || len(state.SnapshotDigest) != 64 || digestErr != nil || state.ChunkCount < 0 || (!ready && state.ChunkCount != 0) {
 		return state, false, &app.EmbeddingError{Code: knowl.RetrievalProjectionDrift}
+	}
+	// Retrieval may use unchanged memberships from the last successful publication.
+	// Repair and readiness checks always require the entire new generation.
+	if serving && !ready && retained > 0 {
+		state.ChunkCount, ready = retained, true
 	}
 	if ready {
 		state.Space = space
@@ -101,7 +107,13 @@ func Publish(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, generation i
 	if actual != chunks || invalid != 0 {
 		return false, &app.EmbeddingError{Code: knowl.RetrievalProjectionDrift}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE knowl_dense_targets SET ready=TRUE, ready_chunks=$1,gc_after=0 WHERE scope=$2 AND generation=$3 AND space=$4 AND dimensions=$5
+	_, err = tx.ExecContext(ctx, `UPDATE knowl_dense_pages AS d SET served_chunks=r.next_ordinal
+              FROM knowl_dense_revisions r WHERE d.scope=$1 AND d.space=$2 AND r.scope=d.scope
+              AND r.space=d.space AND r.page_id=d.page_id AND r.revision=d.revision AND d.served_chunks<>r.next_ordinal`, scope, space)
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE knowl_dense_targets SET ready=TRUE, retained_chunks=0, ready_chunks=$1,gc_after=0 WHERE scope=$2 AND generation=$3 AND space=$4 AND dimensions=$5
 		AND snapshot_digest=(SELECT snapshot_digest FROM knowl_projection_state WHERE scope=$2)`, chunks, scope, generation, space, dimensions)
 	if err != nil {
 		return false, err

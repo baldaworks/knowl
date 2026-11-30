@@ -11,7 +11,7 @@ import (
 // ReadStatistics uses the same snapshot/model admission as retrieval.
 // The bool indicates whether the resumable projection supplied the status.
 func ReadStatistics(ctx context.Context, tx *sql.Tx, engine *hybrid.Engine, scope knowl.ScopeRef, result *knowl.ProjectionStatistics) bool {
-	state, ready, err := ReadPublication(ctx, tx, scope, engine.Fingerprint, engine.Space.Dimensions)
+	state, ready, err := ReadPublication(ctx, tx, scope, engine.Fingerprint, engine.Space.Dimensions, false)
 	if err != nil {
 		result.EmbeddingStatus = knowl.ProjectionStatisticsInvalid
 		return true

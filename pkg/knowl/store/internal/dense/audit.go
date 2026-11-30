@@ -89,6 +89,9 @@ func AuditPage(ctx context.Context, tx *sql.Tx, engine *hybrid.Engine, scope kno
 	if !errors.Is(err, damaged) {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE knowl_dense_pages SET served_chunks=0 WHERE scope=$1 AND space=$2 AND page_id=$3 AND revision=$4`, args...); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM knowl_dense_chunks WHERE scope=$1 AND space=$2 AND page_id=$3 AND revision=$4`, args...); err != nil {
 		return err
 	}

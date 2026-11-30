@@ -44,7 +44,7 @@ func RecordDesiredPage(ctx context.Context, tx *sql.Tx, engine *hybrid.Engine, s
 		return fmt.Errorf("record dense revision: %w", err)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO knowl_dense_pages(scope,page_id,page_digest,revision,space) VALUES ($1,$2,$3,$4,$5)
-		ON CONFLICT(scope,page_id) DO UPDATE SET page_digest=excluded.page_digest,revision=excluded.revision,space=excluded.space
+		ON CONFLICT(scope,page_id) DO UPDATE SET served_chunks=0,page_digest=excluded.page_digest,revision=excluded.revision,space=excluded.space
 		WHERE knowl_dense_pages.page_digest<>excluded.page_digest OR knowl_dense_pages.revision<>excluded.revision OR knowl_dense_pages.space<>excluded.space`,
 		scope, page.ID, page.Digest, revision, engine.Fingerprint)
 	if err != nil {
@@ -63,7 +63,7 @@ func RecordDesiredSnapshot(ctx context.Context, tx *sql.Tx, engine *hybrid.Engin
 		// Keep the generation monotonic even across disabling and re-enabling
 		// the same model. The inactive target has no desired memberships.
 		_, err := tx.ExecContext(ctx, `UPDATE knowl_dense_targets SET generation=generation+1, snapshot_digest=$1,
-			space='',dimensions=0,ready=FALSE,ready_chunks=0 WHERE scope=$2`, snapshot, scope)
+			space='',dimensions=0,ready=FALSE,ready_chunks=0,retained_chunks=0 WHERE scope=$2`, snapshot, scope)
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM knowl_dense_pages WHERE scope=$1 AND NOT EXISTS
@@ -73,6 +73,7 @@ func RecordDesiredSnapshot(ctx context.Context, tx *sql.Tx, engine *hybrid.Engin
 	_, err := tx.ExecContext(ctx, `INSERT INTO knowl_dense_targets(scope,generation,snapshot_digest,space,dimensions)
 		VALUES ($1,1,$2,$3,$4) ON CONFLICT(scope) DO UPDATE SET
 		generation=knowl_dense_targets.generation+1, snapshot_digest=excluded.snapshot_digest,space=excluded.space,
-		dimensions=excluded.dimensions,ready=FALSE,ready_chunks=0,gc_after=0`, scope, snapshot, engine.Fingerprint, engine.Space.Dimensions)
+		dimensions=excluded.dimensions,ready=FALSE,ready_chunks=0,gc_after=0,
+		retained_chunks=(SELECT COALESCE(SUM(served_chunks),0) FROM knowl_dense_pages WHERE scope=$1 AND space=$3)`, scope, snapshot, engine.Fingerprint, engine.Space.Dimensions)
 	return err
 }
