@@ -339,6 +339,22 @@ func TestStageInitialSyncClassifiesAddsAndPreparesWithoutCanonicalWrites(t *test
 	}
 }
 
+func TestStageReservesWithCurrentSourcePriority(t *testing.T) {
+	h := newStageHarness(t, nil)
+	docs := h.descriptors(2)
+	source := h.source(knowl.SourceFlavorMarkdown)
+	for i, priority := range []knowl.SourcePriority{knowl.SourcePriorityHigh, knowl.SourcePriorityNormal} {
+		docs[i].Metadata["priority"] = "high"
+		h.adapter.enqueue(h.adapter.page(docs[:i+1], ""))
+		source.Priority = priority
+		result, err := h.service.SyncSource(t.Context(), h.scope, source)
+		requireSyncSuccess(t, result, err)
+		if len(h.queue.requests) != i+1 || h.queue.requests[i].Priority != priority {
+			t.Fatalf("reservation %d priority differs from configured %q", i, priority)
+		}
+	}
+}
+
 func TestStageRepeatSyncIsConvergentWithZeroFetchAndZeroMutations(t *testing.T) {
 	harness := newStageHarness(t, nil)
 	body := "\x00binary-seed"

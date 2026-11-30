@@ -26,6 +26,7 @@ const (
 // WorkHarness supplies engine-specific lifecycle and fault controls to the
 // shared resumable-work contract.
 type WorkHarness struct {
+	Priority           func(*testing.T, knowl.OperationID) int
 	Store              app.OperationStore
 	OpenPeer           func(t *testing.T) app.OperationStore
 	Expire             func(t *testing.T, scope knowl.ScopeRef, id knowl.OperationID)
@@ -43,6 +44,26 @@ func RunWorkContract(t *testing.T, harness WorkHarness) {
 	if harness.Store == nil || harness.OpenPeer == nil || harness.Expire == nil || harness.ReadyNow == nil || harness.WorkAttempts == nil || harness.CorruptDiagnostics == nil || harness.IsConflict == nil || harness.Scope == "" {
 		t.Fatal("resumable-work harness is incomplete")
 	}
+
+	t.Run("first_reservation_captures_priority", func(t *testing.T) {
+		for i, priority := range []knowl.SourcePriority{knowl.SourcePriorityNormal, knowl.SourcePriorityHigh} {
+			key, meta := Fixture(childScope(harness.Scope, "capture"), fmt.Sprintf("source-%d", i), time.Now())
+			meta.Priority = priority
+			first, err := harness.Store.Reserve(t.Context(), key, meta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				meta.Priority = knowl.SourcePriorityHigh
+			} else {
+				meta.Priority = knowl.SourcePriorityNormal
+			}
+			replay, err := harness.OpenPeer(t).Reserve(t.Context(), key, meta)
+			if err != nil || replay.New || replay.ID != first.ID || harness.Priority(t, first.ID) != i {
+				t.Fatalf("replay %q initial priority %q error %v", replay.ID, priority, err)
+			}
+		}
+	})
 
 	t.Run("reservation_replay_durability_and_redaction", func(t *testing.T) {
 		ctx := context.Background()

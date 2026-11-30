@@ -34,6 +34,10 @@ func (store *Store) Reserve(ctx context.Context, key knowl.OperationKey, meta kn
 			return app.OperationReservation{}, descriptorErr
 		}
 	}
+	priority, err := operationpayload.WorkPriority(meta.Priority)
+	if err != nil {
+		return app.OperationReservation{}, err
+	}
 	encodedSourceDocument, err := encodeAcceptedSourceDocument(descriptor.Source.SourceDocument)
 	if err != nil {
 		return app.OperationReservation{}, err
@@ -54,13 +58,13 @@ func (store *Store) Reserve(ctx context.Context, key knowl.OperationKey, meta kn
 			operation_id, scope, source_adapter, source_id, source_version, source_digest,
 			schema_digest, status, created_at, updated_at, accepted_media_type,
 			source_manifest_ref, accepted_source_document, schema_version, schema_snapshot, work_ready_at,
-			maintenance_generation, configured_source_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, $9, $15, $16)
+			maintenance_generation, configured_source_id, work_priority
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, $13, $14, $9, $15, $16, $17)
 		ON CONFLICT (scope, source_adapter, source_id, source_version, maintenance_generation) DO NOTHING`,
 		operationIDValue, key.Scope, key.Source.Adapter, key.Source.ID, key.Version.Version,
 		key.Version.Digest, meta.SchemaDigest, knowl.StatusReceived, now,
 		descriptor.Source.MediaType, descriptor.Source.ManifestRef, encodedSourceDocument, descriptor.Schema.Version,
-		nullBytes(descriptor.Schema.Content), key.MaintenanceGeneration, operationlist.SourceID(encodedSourceDocument))
+		nullBytes(descriptor.Schema.Content), key.MaintenanceGeneration, operationlist.SourceID(encodedSourceDocument), priority)
 	if err != nil {
 		return app.OperationReservation{}, fmt.Errorf("reserve operation: %w", err)
 	}
