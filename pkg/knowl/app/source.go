@@ -326,11 +326,15 @@ func ValidateSource(source knowl.Source) error {
 	}
 	switch source.Type {
 	case knowl.SourceTypeFilesystem:
-		if source.Config.Filesystem == nil || source.Config.Git != nil {
+		if source.Config.Filesystem == nil || source.Config.Git != nil || source.Config.LLMSTxt != nil {
 			return ErrSourceInvalid
 		}
 	case knowl.SourceTypeGit:
-		if source.Config.Git == nil || source.Config.Filesystem != nil {
+		if source.Config.Git == nil || source.Config.Filesystem != nil || source.Config.LLMSTxt != nil {
+			return ErrSourceInvalid
+		}
+	case knowl.SourceTypeLLMSTxt:
+		if source.Config.LLMSTxt == nil || source.Config.Filesystem != nil || source.Config.Git != nil {
 			return ErrSourceInvalid
 		}
 	default:
@@ -586,6 +590,12 @@ func SourceConfigDigest(source knowl.Source) (string, error) {
 	}
 	if clone.Config.Git != nil {
 		clone.Config.Git = cloneGitConfig(*clone.Config.Git)
+	}
+	if clone.Config.LLMSTxt != nil {
+		config := *clone.Config.LLMSTxt
+		config.AllowedHosts = append([]string(nil), config.AllowedHosts...)
+		sort.Strings(config.AllowedHosts)
+		clone.Config.LLMSTxt = &config
 	}
 	encoded, err := json.Marshal(clone)
 	if err != nil {

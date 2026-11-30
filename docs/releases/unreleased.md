@@ -1,5 +1,16 @@
 # Unreleased
 
+## llms.txt sources
+
+Knowl adds the built-in `llms-txt` source for bounded, Markdown-only ingestion
+from public HTTPS `llms.txt` inventories. It uses stable URL-derived document
+identities, immutable byte digests, conditional HTTP caching, a manifest
+stability fence, SSRF-safe same-origin/allowlist policy, and the existing source
+reconciliation and retirement lifecycle. `llms-full.txt` aggregates are ignored
+in v1 and are never indexed alongside their component pages. See the
+[operations guide](../operations.md#llmstxt-sources) for configuration, limits,
+failure classes and rollback requirements.
+
 ## MCP usage skill
 
 Knowl now publishes one canonical usage skill for compatible MCP hosts through

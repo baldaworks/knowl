@@ -189,7 +189,7 @@ func ValidateAcceptedSourceDescriptor(source knowl.AcceptedSource) error {
 // Configured sources always require complete document ownership; application
 // evidence may have no configured source document.
 func ValidateAcceptedProvenanceDescriptor(source knowl.AcceptedSource) error {
-	if source.Source.Adapter == string(knowl.SourceAdapterFilesystem) || source.Source.Adapter == string(knowl.SourceAdapterGit) ||
+	if source.Source.Adapter == string(knowl.SourceAdapterFilesystem) || source.Source.Adapter == string(knowl.SourceAdapterGit) || source.Source.Adapter == string(knowl.SourceAdapterLLMSTxt) ||
 		source.SourceDocument != (knowl.SourceDocument{}) {
 		return ValidateAcceptedSourceDescriptor(source)
 	}

@@ -63,7 +63,7 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 			return true
 		} // Existing filesystem citation validation owns malformed refs.
 		adapter := candidates[0].Source.Adapter
-		return adapter != string(knowl.SourceAdapterFilesystem) && adapter != string(knowl.SourceAdapterGit)
+		return adapter != string(knowl.SourceAdapterFilesystem) && adapter != string(knowl.SourceAdapterGit) && adapter != string(knowl.SourceAdapterLLMSTxt)
 	})
 	var raw map[string]knowl.AcceptedSource
 	if len(refs) > 0 {
@@ -98,7 +98,7 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 		// Only configured adapters have a source-retirement lifecycle. Inline
 		// facts and application adapters keep their existing accepted-evidence
 		// authority; they cannot be removed from configured source inventory.
-		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) {
+		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) && source.Source.Adapter != string(knowl.SourceAdapterLLMSTxt) {
 			return nil
 		}
 		owner, owned := maintenanceAcceptedOwner(source)

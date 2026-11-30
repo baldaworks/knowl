@@ -70,7 +70,7 @@ func TestPostgresNativeSchema(t *testing.T) {
 		if _, err := base.DownTo(ctx, 25); err == nil {
 			t.Fatal("base Down accepted still-native schema")
 		}
-		if version, err := base.GetDBVersion(ctx); err != nil || version != 30 {
+		if version, err := base.GetDBVersion(ctx); err != nil || version != 31 {
 			t.Fatalf("wrong-order version=%d err=%v", version, err)
 		}
 		optional := nativeOptionalProvider(t, dense.db)

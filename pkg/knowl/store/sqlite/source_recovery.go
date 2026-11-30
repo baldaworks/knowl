@@ -21,7 +21,7 @@ func (store *Store) OrphanSourceOperations(ctx context.Context, request app.Orph
 	}
 	rows, err := store.db.QueryContext(ctx, `SELECT operation_id, source_adapter, configured_source_id
  FROM knowl_operations AS operation
- WHERE scope = ? AND work_kind = ? AND source_adapter IN ('wiki-filesystem', 'git')
+ WHERE scope = ? AND work_kind = ? AND source_adapter IN ('wiki-filesystem', 'git', 'llms-txt')
  AND configured_source_id <> '' AND operation_id > ?
  AND NOT EXISTS (SELECT 1 FROM knowl_source_lifecycle AS lifecycle WHERE lifecycle.scope = operation.scope
   AND lifecycle.adapter = operation.source_adapter AND lifecycle.source_id = operation.configured_source_id)

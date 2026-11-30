@@ -39,9 +39,9 @@ func (store *Store) ReconcileSourceLifecycles(ctx context.Context, request app.S
 	bootstrapQuery := `INSERT INTO knowl_source_lifecycle (
 scope, adapter, source_id, state, config_digest, authority_generation,
 activated_generation, activated_at, updated_at)
-SELECT scope, CASE source_type WHEN 'filesystem' THEN 'wiki-filesystem' WHEN 'git' THEN 'git' END,
+SELECT scope, CASE source_type WHEN 'filesystem' THEN 'wiki-filesystem' WHEN 'git' THEN 'git' WHEN 'llms-txt' THEN 'llms-txt' END,
 source_id, 'active', config_digest, config_digest, config_digest, created_at, updated_at
-FROM knowl_sources WHERE scope = ? AND source_type IN ('filesystem', 'git')
+FROM knowl_sources WHERE scope = ? AND source_type IN ('filesystem', 'git', 'llms-txt')
 ON CONFLICT(scope, adapter, source_id) DO NOTHING`
 	if _, err := sourceExec(ctx, tx, `INSERT INTO knowl_source_lifecycle_authority (scope, generation, epoch, updated_at)
 SELECT scope, '', 0, MAX(updated_at) FROM knowl_sources WHERE scope = ? GROUP BY scope

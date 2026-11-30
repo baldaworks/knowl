@@ -274,7 +274,7 @@ func (planner *RetirementPlanner) PlanRetirement(ctx context.Context, request Re
 			return knowl.RetirementPlanResult{}, err
 		}
 		source := sources[ref]
-		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) {
+		if source.Source.Adapter != string(knowl.SourceAdapterFilesystem) && source.Source.Adapter != string(knowl.SourceAdapterGit) && source.Source.Adapter != string(knowl.SourceAdapterLLMSTxt) {
 			if !supportedRetirementMediaType(source.MediaType) {
 				return planner.failure(page.Path, ref, RetirementEvidenceUnsupportedCode, ErrRetirementEvidenceUnsupported)
 			}

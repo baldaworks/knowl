@@ -28,6 +28,7 @@ const (
 
 	filesystemAdapterName = "wiki-filesystem"
 	gitAdapterName        = "git"
+	llmsTxtAdapterName    = "llms-txt"
 )
 
 // stageError pairs a fixed redacted failure class with a retained cause for

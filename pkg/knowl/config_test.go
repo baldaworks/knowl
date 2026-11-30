@@ -32,6 +32,48 @@ func TestNormalizeSourcesAcceptsMaximumAndRejectsOverflow(t *testing.T) {
 	}
 }
 
+func TestNormalizeLLMSTxtSource(t *testing.T) {
+	const manifestURL = "https://example.test/llms.txt"
+	tests := []struct{ name, raw, want string }{
+		{"site", "https://EXAMPLE.test/docs?lang=ru", "https://example.test/docs/llms.txt?lang=ru"},
+		{"manifest", manifestURL, manifestURL},
+		{"default port", "https://example.test:443/docs/", "https://example.test/docs/llms.txt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			source := domain.Source{ID: "web", Type: domain.SourceTypeLLMSTxt, Config: domain.SourceConfig{LLMSTxt: &domain.LLMSTxtSourceConfig{URL: tc.raw, AllowedHosts: []string{"CDN.example.test", "cdn.example.test"}}}}
+			got, err := NormalizeSources(t.TempDir(), "", []domain.Source{source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got[0].Config.LLMSTxt.URL != tc.want {
+				t.Fatalf("URL=%q want %q", got[0].Config.LLMSTxt.URL, tc.want)
+			}
+			if hosts := got[0].Config.LLMSTxt.AllowedHosts; len(hosts) != 1 || hosts[0] != "cdn.example.test" {
+				t.Fatalf("hosts=%v", hosts)
+			}
+		})
+	}
+}
+
+func TestNormalizeLLMSTxtSourceRejectsUnsafeConfig(t *testing.T) {
+	const sourceID = "web"
+	for _, value := range []string{"http://example.test", "https://user@example.test", "https://example.test/#part", "https://127.0.0.1/llms.txt"} {
+		t.Run(value, func(t *testing.T) {
+			source := domain.Source{ID: sourceID, Type: domain.SourceTypeLLMSTxt, Config: domain.SourceConfig{LLMSTxt: &domain.LLMSTxtSourceConfig{URL: value}}}
+			if _, err := NormalizeSources(t.TempDir(), "", []domain.Source{source}); err == nil {
+				t.Fatal("expected validation failure")
+			}
+		})
+	}
+	for _, host := range []string{"*.example.test", "bad host", "bad..example", "127.0.0.1"} {
+		source := domain.Source{ID: sourceID, Type: domain.SourceTypeLLMSTxt, Config: domain.SourceConfig{LLMSTxt: &domain.LLMSTxtSourceConfig{URL: "https://example.test/llms.txt", AllowedHosts: []string{host}}}}
+		if _, err := NormalizeSources(t.TempDir(), "", []domain.Source{source}); err == nil {
+			t.Fatalf("allowed host %q accepted", host)
+		}
+	}
+}
+
 func TestConfigValidateAllowsServiceBindAddress(t *testing.T) {
 	config := DefaultConfig()
 	config.Workspace = t.TempDir()

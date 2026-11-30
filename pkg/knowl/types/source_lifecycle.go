@@ -10,6 +10,8 @@ const (
 	SourceAdapterFilesystem SourceAdapterID = "wiki-filesystem"
 	// SourceAdapterGit is the canonical provenance adapter for Git sources.
 	SourceAdapterGit SourceAdapterID = "git"
+	// SourceAdapterLLMSTxt is the canonical provenance adapter for llms.txt sources.
+	SourceAdapterLLMSTxt SourceAdapterID = "llms-txt"
 )
 
 // SourceOwner identifies one configured source without implying equivalence
