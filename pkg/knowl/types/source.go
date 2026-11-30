@@ -77,8 +77,17 @@ type SourceSyncPolicy struct {
 	MaxDocuments int           `json:"max_documents"`
 }
 
+// SourcePriority selects the queue tier for new source maintenance jobs.
+type SourcePriority string
+
+const (
+	SourcePriorityNormal SourcePriority = "normal"
+	SourcePriorityHigh   SourcePriority = "high"
+)
+
 // Source describes one configured authoritative source.
 type Source struct {
+	Priority     SourcePriority   `json:"priority,omitempty"`
 	ID           SourceID         `json:"id"`
 	Type         SourceType       `json:"type"`
 	Enabled      bool             `json:"enabled"`

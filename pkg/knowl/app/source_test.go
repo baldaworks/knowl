@@ -79,6 +79,17 @@ func TestSourceConfigDigestIsDeterministicAndOneWay(t *testing.T) {
 	}
 }
 
+func TestSourcePriorityPreservesLegacyDigest(t *testing.T) {
+	for _, priority := range []knowl.SourcePriority{"", knowl.SourcePriorityNormal, knowl.SourcePriorityHigh} {
+		source := fixtureSource()
+		source.Priority = priority
+		digest, err := app.SourceConfigDigest(source)
+		if err != nil || digest != "8da510aa4e1b0d9d05f9617409187c5215b777cf78d6e505b0f87948713a957d" {
+			t.Fatalf("priority %q digest %q, error %v", priority, digest, err)
+		}
+	}
+}
+
 func TestSourceConfigDigestCanonicalizesMaxDocuments(t *testing.T) {
 	t.Parallel()
 	omitted := fixtureSource()
