@@ -25,6 +25,8 @@ const (
 	defaultMaxBytes    = 4 << 20
 	canonicalIndexPath = "wiki/index.md"
 	canonicalLogPath   = "wiki/log.md"
+	// The cumulative audit log may grow to the OKF export per-file limit.
+	maxJournalBytes    = 64 << 20
 	recoveryPrepared   = "prepared"
 	recoveryCommitted  = "committed"
 	recoveryRolledBack = "rolled_back"

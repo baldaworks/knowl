@@ -138,7 +138,7 @@ func (workspace *Workspace) validateLocked() error {
 			}
 			continue
 		}
-		if _, parseErr := okf.ValidateLog("log.md", content, limits); parseErr != nil {
+		if _, parseErr := okf.ValidateLog("log.md", content, okfLimits(maxJournalBytes)); parseErr != nil {
 			return fmt.Errorf("validate workspace root log: %w", errors.Join(ErrWorkspaceInvalid, parseErr))
 		}
 	}

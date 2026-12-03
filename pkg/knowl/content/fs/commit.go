@@ -513,7 +513,7 @@ func appendLogEntry(existing []byte, manifest stageManifest, generation string) 
 	if manifest.LogDate == "" {
 		return appendLegacyLogEntry(existing, entry), nil
 	}
-	limits := okfLimits(defaultMaxBytes)
+	limits := okfLimits(maxJournalBytes)
 	logDocument, err := okf.ValidateLog("log.md", existing, limits)
 	if err != nil {
 		return nil, fmt.Errorf("parse canonical OKF log: %w", ErrWorkspaceInvalid)

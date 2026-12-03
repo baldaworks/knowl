@@ -92,7 +92,7 @@ func (workspace *Workspace) snapshot(ctx context.Context, scope knowl.ScopeRef, 
 			}
 			return nil
 		case okf.DocumentLog:
-			if _, validateErr := okf.ValidateLog(bundleRelative, content, formatLimits); validateErr != nil {
+			if _, validateErr := okf.ValidateLog(bundleRelative, content, okfLimits(maxJournalBytes)); validateErr != nil {
 				return validateErr
 			}
 			return nil
