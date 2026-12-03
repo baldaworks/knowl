@@ -185,7 +185,7 @@ func (workspace *Workspace) Inspect(ctx context.Context, scope knowl.ScopeRef) (
 	}
 	controlPages := make([]knowl.PageSnapshot, 0, 2)
 	for _, id := range []knowl.PageID{"index", "log"} {
-		controlPage, controlErr := workspace.readControlPage(ctx, id, knowl.ReadLimits{Bytes: workspace.maxSourceBytes})
+		controlPage, controlErr := workspace.readControlPage(ctx, id, knowl.ReadLimits{})
 		if controlErr != nil {
 			return knowl.WorkspaceInspection{}, fmt.Errorf("read control page %q: %w", id, controlErr)
 		}

@@ -62,3 +62,22 @@ func TestConfiguredJournalLimit(t *testing.T) {
 		t.Fatalf("journal changed: %v", err)
 	}
 }
+
+func TestInspectJournalAboveSourceLimit(t *testing.T) {
+	root := t.TempDir()
+	w, err := New(root, WithMaxSourceBytes(1024), WithMaxJournalBytes(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Init(); err != nil {
+		t.Fatal(err)
+	}
+	history := "# Log\n\n## 2026-12-01\n* " + strings.Repeat("x", 2048) + "\n"
+	if err := os.WriteFile(filepath.Join(root, canonicalLogPath), []byte(history), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := w.Inspect(t.Context(), "test")
+	if err != nil || inspection.Log.Content != history {
+		t.Fatalf("Inspect lost journal: %v", err)
+	}
+}
