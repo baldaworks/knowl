@@ -92,7 +92,7 @@ func (workspace *Workspace) snapshot(ctx context.Context, scope knowl.ScopeRef, 
 			}
 			return nil
 		case okf.DocumentLog:
-			if _, validateErr := okf.ValidateLog(bundleRelative, content, formatLimits); validateErr != nil {
+			if _, validateErr := okf.ValidateLog(bundleRelative, content, journalLimits(workspace.maxJournalBytes)); validateErr != nil {
 				return validateErr
 			}
 			return nil
@@ -184,8 +184,8 @@ func (workspace *Workspace) Inspect(ctx context.Context, scope knowl.ScopeRef) (
 		return knowl.WorkspaceInspection{}, err
 	}
 	controlPages := make([]knowl.PageSnapshot, 0, 2)
-	for _, id := range []knowl.PageID{"index", "log"} {
-		controlPage, controlErr := workspace.readControlPage(ctx, id, knowl.ReadLimits{Bytes: workspace.maxSourceBytes})
+	for _, id := range []knowl.PageID{"index", canonicalLogPageID} {
+		controlPage, controlErr := workspace.readControlPage(ctx, id, knowl.ReadLimits{})
 		if controlErr != nil {
 			return knowl.WorkspaceInspection{}, fmt.Errorf("read control page %q: %w", id, controlErr)
 		}

@@ -81,6 +81,7 @@ func hostConfig(ctx context.Context) (knowl.Config, error) {
 		config.ActiveScopeName = selected
 	}
 	config.Workspace = workspace
+	config.MaxJournalBytes = loaded.Document.Knowl.Workspace.MaxJournalBytes
 	config.StoreDriver = storage.Driver
 	if value := loaded.Document.Knowl.Scope; value != "" {
 		config.Scope = value
@@ -147,6 +148,7 @@ func authorizeCanonicalCLI(ctx context.Context, operation app.OperationKind) (kn
 	}
 	config := knowl.DefaultConfig()
 	config.Workspace = workspace
+	config.MaxJournalBytes = loaded.Document.Knowl.Workspace.MaxJournalBytes
 	config.Scope = loaded.Document.Knowl.Scope
 	config.DefaultScopeName = loaded.Document.Knowl.DefaultScope
 	config.ActiveScopeName = cliScopeName(ctx)

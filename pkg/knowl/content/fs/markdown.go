@@ -16,6 +16,12 @@ func okfLimits(maxBytes int) okf.Limits {
 	return limits
 }
 
+func journalLimits(size int) okf.Limits {
+	limits := okf.DefaultLimits()
+	limits.MaxBytes = size
+	return limits
+}
+
 func markdownTitle(content []byte) string {
 	if metadata, err := knowlwiki.ParseFrontmatter(string(content)); err == nil && metadata.Title != "" {
 		return metadata.Title

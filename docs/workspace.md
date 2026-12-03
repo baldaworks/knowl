@@ -413,3 +413,12 @@ Operators commonly version `schema.md`, `raw/`, and `wiki/`, while treating
 workflow, exclude credentials and review
 the database/staging contents deliberately. Deletion or forgetting is not
 implicit: absence from search is not an audited delete operation.
+
+## Cumulative journal size
+
+Set `knowl.workspace.max_journal_bytes` in the host YAML to bound each scope's
+canonical `wiki/log.md`. The default is 67108864 bytes (64 MiB). Positive
+values up to 268435456 bytes (256 MiB) are supported. A publication that would
+exceed the limit fails before commit. Lowering the limit below the existing
+journal size fails workspace validation and preserves the complete history.
+Raise the limit and reload the host before retrying affected publications.

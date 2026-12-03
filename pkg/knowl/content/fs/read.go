@@ -94,7 +94,7 @@ func (workspace *Workspace) readControlPage(ctx context.Context, id knowl.PageID
 	if err := contextErr(ctx); err != nil {
 		return knowl.PageSnapshot{}, err
 	}
-	if id != "index" && id != "log" {
+	if id != "index" && id != canonicalLogPageID {
 		return knowl.PageSnapshot{}, fmt.Errorf("unsupported control page %q: %w", id, ErrPathRejected)
 	}
 	unlock, err := workspace.lock(ctx)
@@ -111,7 +111,11 @@ func (workspace *Workspace) readControlPage(ctx context.Context, id knowl.PageID
 	}
 	defer wiki.close()
 	relative := filepath.ToSlash(filepath.Join(workspaceWikiDir, string(id)+markdownExt))
-	content, info, err := wiki.read(string(id)+markdownExt, limits, workspace.maxSourceBytes)
+	maxBytes := workspace.maxSourceBytes
+	if id == canonicalLogPageID {
+		maxBytes = workspace.maxJournalBytes
+	}
+	content, info, err := wiki.read(string(id)+markdownExt, limits, maxBytes)
 	if err != nil {
 		return knowl.PageSnapshot{}, fmt.Errorf("read control page %q: %w", id, err)
 	}
