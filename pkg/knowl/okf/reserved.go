@@ -102,7 +102,7 @@ func RenderIndex(relative string, index Index, limits Limits) ([]byte, error) {
 
 // ValidateLog parses and validates a newest-first, ISO-date-grouped log.md.
 func ValidateLog(relative string, content []byte, limits Limits) (Log, error) {
-	if !limits.valid() {
+	if !limits.validWithMaxBytes(MaxLogBytes) {
 		return Log{}, violation(relative, RuleLimitsInvalid)
 	}
 	kind, err := ClassifyPath(relative)

@@ -137,7 +137,7 @@ func (workspace *Workspace) legacyOrdinaryCommitReplayedLocked(manifest stageMan
 	if err != nil {
 		return false, err
 	}
-	if len(log) > maxJournalBytes || digestBytes(log) != manifest.LogDigest || !canonicalEntriesMatch(workspace.root, manifest.Entries) {
+	if len(log) > workspace.maxJournalBytes || digestBytes(log) != manifest.LogDigest || !canonicalEntriesMatch(workspace.root, manifest.Entries) {
 		return false, nil
 	}
 	entry, err := json.Marshal(logEntry{OperationID: manifest.OperationID, Generation: generation, SchemaDigest: manifest.SchemaDigest, SourceRefs: slices.Clone(manifest.SourceRefs), Files: entryTargets(manifest.Entries)})
@@ -155,7 +155,7 @@ func (workspace *Workspace) legacyOrdinaryCommitReplayedLocked(manifest stageMan
 		}
 		return len(before) > 0 && before[len(before)-1] == '\n' && digestBytes(before[:len(before)-1]) == manifest.LogExpectedDigest, nil
 	}
-	limits := okfLimits(maxJournalBytes)
+	limits := journalLimits(workspace.maxJournalBytes)
 	document, err := okf.ValidateLog("log.md", log, limits)
 	if err != nil {
 		return false, ErrPlanConflict

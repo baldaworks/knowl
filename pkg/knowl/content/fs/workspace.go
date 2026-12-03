@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/baldaworks/knowl/pkg/knowl/okf"
 	"github.com/gofrs/flock"
 )
 
@@ -26,16 +27,16 @@ const (
 	canonicalIndexPath = "wiki/index.md"
 	canonicalLogPath   = "wiki/log.md"
 	// The cumulative audit log may grow to the OKF export per-file limit.
-	maxJournalBytes    = 64 << 20
-	recoveryPrepared   = "prepared"
-	recoveryCommitted  = "committed"
-	recoveryRolledBack = "rolled_back"
-	recoveryCompleted  = "completed"
-	commitFaultApplied = "applied"
-	commitFaultReceipt = "receipt"
-	workspaceLockFile  = "workspace.lock"
-	lockRetryInterval  = 10 * time.Millisecond
-	lockWaitTimeout    = 10 * time.Second
+	defaultMaxJournalBytes = 64 << 20
+	recoveryPrepared       = "prepared"
+	recoveryCommitted      = "committed"
+	recoveryRolledBack     = "rolled_back"
+	recoveryCompleted      = "completed"
+	commitFaultApplied     = "applied"
+	commitFaultReceipt     = "receipt"
+	workspaceLockFile      = "workspace.lock"
+	lockRetryInterval      = 10 * time.Millisecond
+	lockWaitTimeout        = 10 * time.Second
 )
 
 // Workspace owns canonical filesystem content for one local Knowl workspace.
@@ -43,6 +44,7 @@ type Workspace struct {
 	root            string
 	controlRoot     string
 	controlBoundary string
+	maxJournalBytes int
 	maxSourceBytes  int
 	commitFault     func(point string, index int) error
 	exportFault     func(point string) error
@@ -80,6 +82,15 @@ func WithMaxSourceBytes(maxBytes int) Option {
 	}
 }
 
+// WithMaxJournalBytes bounds wiki/log.md. Zero selects the default.
+func WithMaxJournalBytes(size int) Option {
+	return func(w *Workspace) {
+		if size != 0 {
+			w.maxJournalBytes = size
+		}
+	}
+}
+
 // WithClock supplies the clock used for snapshot capture and derived OKF
 // staleness. A nil clock is ignored.
 func WithClock(now func() time.Time) Option {
@@ -110,6 +121,7 @@ func New(root string, options ...Option) (*Workspace, error) {
 		controlRoot:      filepath.Join(cleanRoot, knowlDir),
 		controlBoundary:  cleanRoot,
 		maxSourceBytes:   defaultMaxBytes,
+		maxJournalBytes:  defaultMaxJournalBytes,
 		now:              time.Now,
 		publicationEpoch: publicationEpoch,
 	}
@@ -117,6 +129,9 @@ func New(root string, options ...Option) (*Workspace, error) {
 		if option != nil {
 			option(workspace)
 		}
+	}
+	if workspace.maxJournalBytes <= 0 || workspace.maxJournalBytes > okf.MaxLogBytes {
+		return nil, fmt.Errorf("workspace.max_journal_bytes must be between 1 and %d: %w", okf.MaxLogBytes, ErrWorkspaceInvalid)
 	}
 	controlRoot, err := filepath.Abs(workspace.controlRoot)
 	if err != nil {

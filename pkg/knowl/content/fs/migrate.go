@@ -125,7 +125,7 @@ func (workspace *Workspace) planOKFMigrationLocked() ([]canonicalCommitEntry, er
 		}
 		limits := okfLimits(workspace.maxSourceBytes)
 		if target == canonicalLogPath {
-			limits = okfLimits(maxJournalBytes)
+			limits = journalLimits(workspace.maxJournalBytes)
 		}
 		if len(content) > limits.MaxBytes {
 			return nil, fmt.Errorf("migration target %q exceeds byte limit: %w", target, ErrWorkspaceInvalid)

@@ -155,6 +155,7 @@ knowl:
   provider: codex
   workspace:
     path: file-workspace
+    max_journal_bytes: 8388608
   storage:
     type: sqlite
     sqlite:
@@ -183,6 +184,10 @@ knowl:
 	}
 	if loaded.Document.Knowl.Provider != "codex" {
 		t.Fatalf("knowl.provider = %q, want codex", loaded.Document.Knowl.Provider)
+	}
+	host, err := hostConfig(ctx)
+	if err != nil || host.MaxJournalBytes != 8388608 {
+		t.Fatalf("host max_journal_bytes = %d, err = %v", host.MaxJournalBytes, err)
 	}
 	if loaded.Document.Knowl.Workspace.Path != "env-workspace" {
 		t.Fatalf("workspace.path = %q, want env-workspace", loaded.Document.Knowl.Workspace.Path)

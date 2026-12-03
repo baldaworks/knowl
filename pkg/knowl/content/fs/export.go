@@ -238,7 +238,7 @@ func validateExportDocuments(ctx context.Context, entries []exportEntry, limits 
 		case okf.DocumentIndex:
 			_, err = okf.ValidateIndex(entry.path, entry.data, parserLimits)
 		case okf.DocumentLog:
-			_, err = okf.ValidateLog(entry.path, entry.data, parserLimits)
+			_, err = okf.ValidateLog(entry.path, entry.data, journalLimits(int(min(limits.MaxFileBytes, int64(okf.MaxLogBytes)))))
 		case okf.DocumentAsset:
 			// Assets are opaque bytes, never parsed or interpreted.
 		}

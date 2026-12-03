@@ -67,9 +67,10 @@ const (
 
 // Config controls one local Knowl host. The scope is trusted host context.
 type Config struct {
-	Workspace string
-	Scope     domain.ScopeRef
-	Sources   []domain.Source
+	MaxJournalBytes int
+	Workspace       string
+	Scope           domain.ScopeRef
+	Sources         []domain.Source
 	// DefaultScopeName and Scopes are the additive multi-scope configuration.
 	// When Scopes is empty, Scope and Sources describe the legacy default.
 	DefaultScopeName domain.ScopeName
