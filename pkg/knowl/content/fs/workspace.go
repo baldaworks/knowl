@@ -23,6 +23,7 @@ const (
 	markdownExt        = ".md"
 	okfIndexFilename   = "index.md"
 	okfLogFilename     = "log.md"
+	canonicalLogPageID = "log"
 	defaultMaxBytes    = 4 << 20
 	canonicalIndexPath = "wiki/index.md"
 	canonicalLogPath   = "wiki/log.md"
