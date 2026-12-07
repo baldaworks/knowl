@@ -190,6 +190,7 @@ func cloneSource(source domain.Source) domain.Source {
 	if source.Config.Git != nil {
 		git := *source.Config.Git
 		git.Include = append([]string(nil), git.Include...)
+		git.Exclude = append([]string(nil), git.Exclude...)
 		git.KnownHosts = append([]string(nil), git.KnownHosts...)
 		source.Config.Git = &git
 	}

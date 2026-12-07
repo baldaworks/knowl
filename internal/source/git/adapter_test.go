@@ -340,6 +340,20 @@ func TestAdapterListPagination(t *testing.T) {
 		t.Errorf("expected empty NextPageToken on last page, got %q", page3.NextPageToken)
 	}
 
+	t.Run("exclude before pagination", func(t *testing.T) {
+		cfg := *source.Config.Git
+		cfg.Exclude = []string{"**/doc[013].md"}
+		filtered := source
+		filtered.Config.Git = &cfg
+		page, listErr := adapter.List(t.Context(), filtered, firstToken)
+		if listErr != nil {
+			t.Fatal(listErr)
+		}
+		if len(page.Documents) != 2 || page.Documents[0].Path != "doc2.md" || page.Documents[1].Path != "doc4.md" || page.NextPageToken != "" {
+			t.Fatalf("unexpected filtered page: %+v", page)
+		}
+	})
+
 	// Fetch with invalid token fails
 	_, err = adapter.List(context.Background(), source, "invalid-base64-payload!!!")
 	if err == nil {

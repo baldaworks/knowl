@@ -87,6 +87,10 @@ func CompileMatchers(includes []string) ([]glob.Glob, error) {
 	if len(includes) == 0 {
 		includes = []string{"**/*.md"}
 	}
+	return compilePatterns(includes)
+}
+
+func compilePatterns(includes []string) ([]glob.Glob, error) {
 	patterns := make([]string, 0, len(includes))
 	for _, pattern := range includes {
 		pattern = strings.TrimSpace(pattern)
@@ -112,7 +116,7 @@ func CompileMatchers(includes []string) ([]glob.Glob, error) {
 	for _, candidate := range patterns {
 		compiled, err := glob.Compile(candidate, '/')
 		if err != nil {
-			return nil, fmt.Errorf("compile include glob %q: %w", candidate, err)
+			return nil, fmt.Errorf("compile glob %q: %w", candidate, err)
 		}
 		matchers = append(matchers, compiled)
 	}
@@ -171,7 +175,7 @@ func NewTreeWalker(limits Limits) *TreeWalker {
 }
 
 // Walk traverses the Git tree at snapshotHash, filtering entries and returning sorted DocumentRef descriptors.
-func (w *TreeWalker) Walk(ctx context.Context, storer storage.Storer, snapshotHash plumbing.Hash, matchers []glob.Glob) ([]knowl.DocumentRef, error) {
+func (w *TreeWalker) Walk(ctx context.Context, storer storage.Storer, snapshotHash plumbing.Hash, matchers []glob.Glob, excludes ...glob.Glob) ([]knowl.DocumentRef, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -216,7 +220,8 @@ func (w *TreeWalker) Walk(ctx context.Context, storer storage.Storer, snapshotHa
 				pending = append(pending, pendingTree{tree: child, prefix: entryPath})
 				continue
 			}
-			if !entry.Mode.IsFile() || entry.Mode == filemode.Symlink || entry.Mode == filemode.Submodule || !matchesAny(matchers, entryPath) {
+			if !entry.Mode.IsFile() || entry.Mode == filemode.Symlink || entry.Mode == filemode.Submodule || !matchesAny(matchers, entryPath) ||
+				(len(excludes) > 0 && matchesAny(excludes, entryPath)) {
 				continue
 			}
 			blob, blobErr := object.GetBlob(storer, entry.Hash)

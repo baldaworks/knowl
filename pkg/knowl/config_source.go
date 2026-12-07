@@ -352,6 +352,12 @@ func normalizeGitSource(sourceID domain.SourceID, baseDir string, raw domain.Git
 	if err != nil {
 		return nil, fmt.Errorf("source %q include: %w", sourceID, err)
 	}
+	if len(git.Exclude) > 0 {
+		git.Exclude, err = normalizeInclude(git.Exclude)
+		if err != nil {
+			return nil, fmt.Errorf("source %q exclude: %w", sourceID, err)
+		}
+	}
 	git.Flavor = strings.ToLower(strings.TrimSpace(git.Flavor))
 	if git.Flavor == "" {
 		git.Flavor = domain.SourceFlavorMarkdown

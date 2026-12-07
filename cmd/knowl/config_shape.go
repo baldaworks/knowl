@@ -158,6 +158,7 @@ type GitSourceConfig struct {
 	Ref              string        `mapstructure:"ref"`
 	RefKind          string        `mapstructure:"ref_kind"`
 	Include          []string      `mapstructure:"include"`
+	Exclude          []string      `mapstructure:"exclude"`
 	Flavor           string        `mapstructure:"flavor"`
 	URIBase          string        `mapstructure:"uri_base"`
 	Auth             GitAuthConfig `mapstructure:"auth"`
