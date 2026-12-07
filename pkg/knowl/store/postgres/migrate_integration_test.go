@@ -126,7 +126,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		if _, err := Migrate(t.Context(), target, knowl.MigrationUp, false); err != nil {
 			t.Fatal(err)
 		}
-		for range 8 {
+		for range 9 {
 			if _, err := Migrate(t.Context(), target, knowl.MigrationDown, false); err != nil {
 				t.Fatal(err)
 			}

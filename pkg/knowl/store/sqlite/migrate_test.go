@@ -184,7 +184,7 @@ func TestMigrateSQLitePartialProgress(t *testing.T) {
 	if _, err := Migrate(t.Context(), path, knowl.MigrationUp); err != nil {
 		t.Fatal(err)
 	}
-	for range 9 {
+	for range 10 {
 		if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
 			t.Fatal(err)
 		}
