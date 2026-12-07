@@ -193,6 +193,11 @@ func cloneSource(source domain.Source) domain.Source {
 		git.KnownHosts = append([]string(nil), git.KnownHosts...)
 		source.Config.Git = &git
 	}
+	if source.Config.LLMSTxt != nil {
+		llms := *source.Config.LLMSTxt
+		llms.AllowedHosts = append([]string(nil), llms.AllowedHosts...)
+		source.Config.LLMSTxt = &llms
+	}
 	return source
 }
 

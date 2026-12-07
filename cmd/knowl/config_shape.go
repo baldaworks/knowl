@@ -128,7 +128,13 @@ type SourceConfig struct {
 	Enabled    *bool                     `mapstructure:"enabled"`
 	Filesystem *FilesystemSourceConfig   `mapstructure:"filesystem"`
 	Git        *GitSourceConfig          `mapstructure:"git"`
+	LLMSTxt    *LLMSTxtSourceConfig      `mapstructure:"llms_txt"`
 	Sync       SourceSyncConfig          `mapstructure:"sync"`
+}
+
+type LLMSTxtSourceConfig struct {
+	URL          string   `mapstructure:"url"`
+	AllowedHosts []string `mapstructure:"allowed_hosts"`
 }
 
 // ScopeConfig declares one public knowledge scope and its owned sources.
@@ -185,6 +191,7 @@ type rawSourceConfig struct {
 	Enabled    *bool                      `mapstructure:"enabled"`
 	Filesystem *FilesystemSourceConfig    `mapstructure:"filesystem"`
 	Git        *GitSourceConfig           `mapstructure:"git"`
+	LLMSTxt    *LLMSTxtSourceConfig       `mapstructure:"llms_txt"`
 	Sync       rawSourceSyncConfig        `mapstructure:"sync"`
 }
 
@@ -331,7 +338,7 @@ func normalizeSourceConfigs(configs []rawSourceConfig) ([]SourceConfig, error) {
 		normalized = append(normalized, SourceConfig{
 			Priority: priority,
 			ID:       config.ID, Type: config.Type, Enabled: config.Enabled,
-			Filesystem: config.Filesystem, Git: config.Git,
+			Filesystem: config.Filesystem, Git: config.Git, LLMSTxt: config.LLMSTxt,
 			Sync: SourceSyncConfig{
 				OnStart: config.Sync.OnStart, Interval: config.Sync.Interval,
 				RetryInitial: config.Sync.RetryInitial, RetryMaximum: config.Sync.RetryMaximum,

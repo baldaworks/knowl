@@ -130,6 +130,8 @@ func SourceOwnerFromType(sourceType knowl.SourceType, sourceID knowl.SourceID) (
 		owner.Adapter = knowl.SourceAdapterFilesystem
 	case knowl.SourceTypeGit:
 		owner.Adapter = knowl.SourceAdapterGit
+	case knowl.SourceTypeLLMSTxt:
+		owner.Adapter = knowl.SourceAdapterLLMSTxt
 	default:
 		return knowl.SourceOwner{}, ErrSourceLifecycleInvalid
 	}
@@ -237,7 +239,7 @@ func ValidateSourceOwner(owner knowl.SourceOwner) error {
 		return ErrSourceLifecycleInvalid
 	}
 	switch owner.Adapter {
-	case knowl.SourceAdapterFilesystem, knowl.SourceAdapterGit:
+	case knowl.SourceAdapterFilesystem, knowl.SourceAdapterGit, knowl.SourceAdapterLLMSTxt:
 		return nil
 	default:
 		return ErrSourceLifecycleInvalid

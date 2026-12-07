@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/storetest"
+	"github.com/pressly/goose/v3"
+	"io/fs"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -33,7 +35,7 @@ func TestMigrateSQLiteLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32}
+	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33}
 	if len(result.Steps) != len(versions) {
 		t.Fatalf("Up steps=%+v", result.Steps)
 	}
@@ -151,13 +153,13 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	db := migrationTestDB(t, path)
-	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER interrupt_migration BEFORE INSERT ON goose_db_version WHEN NEW.version_id=32 BEGIN SELECT RAISE(ABORT,'secret-driver-text'); END`); err != nil {
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER interrupt_migration BEFORE INSERT ON goose_db_version WHEN NEW.version_id=33 BEGIN SELECT RAISE(ABORT,'secret-driver-text'); END`); err != nil {
 		t.Fatal(err)
 	}
 	before := migrationHistory(t, db)
 	result, err := Migrate(t.Context(), path, knowl.MigrationUp)
 	var failure *knowl.MigrationError
-	if !errors.As(err, &failure) || failure.Stage != knowl.MigrationStageApply || failure.Version != 32 || len(result.Steps) != 0 {
+	if !errors.As(err, &failure) || failure.Stage != knowl.MigrationStageApply || failure.Version != 33 || len(result.Steps) != 0 {
 		t.Fatalf("result=%+v error=%v", result, err)
 	}
 	if !reflect.DeepEqual(before, migrationHistory(t, db)) {
@@ -171,7 +173,7 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err = Migrate(t.Context(), path, knowl.MigrationUp)
-	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 32}}) {
+	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 33}}) {
 		t.Fatalf("retry: %+v %v", result, err)
 	}
 }
@@ -277,4 +279,40 @@ func TestPriorityMigration(t *testing.T) {
 	migrate(knowl.MigrationDown)
 	db := migrationTestDB(t, target)
 	storetest.CheckPriorityMigration(t, db, &Store{db: db}, func() { migrate(knowl.MigrationUp) })
+}
+
+// Simulate the pre-release order using the real embedded SQL and Goose history.
+func TestPreviewServingChunksUpgrade(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "preview.sqlite")
+	db := migrationTestDB(t, path)
+	dir, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := goose.NewProvider(goose.DialectSQLite3, db, previewMigrations{dir}, goose.WithGoMigrations(operatorOperationsMigration()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.UpTo(ctx, 32); err != nil {
+		t.Fatal(err)
+	}
+	for _, direction := range []knowl.MigrationDirection{knowl.MigrationDown, knowl.MigrationUp, knowl.MigrationUp} {
+		if direction == knowl.MigrationDown {
+			if _, err = Migrate(ctx, path, direction); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = p.UpTo(ctx, 32); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if _, err = Migrate(ctx, path, direction); err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		if err = db.QueryRowContext(ctx, `SELECT instr(sql,'llms-txt')>0 AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks') FROM sqlite_schema WHERE name='knowl_source_lifecycle'`).Scan(&ok); err != nil || !ok {
+			t.Fatalf("schema converged=%v: %v", ok, err)
+		}
+	}
 }

@@ -65,17 +65,43 @@ func openConnection(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-func migrationProvider(db *sql.DB) (*goose.Provider, error) {
+// A pre-release SQLite build shipped serving chunks as version 32 before
+// llms.txt landed on main. Swap the SQL only while that layout is present.
+// After Up both schemas converge and normal rollbacks use canonical order.
+type previewMigrations struct{ fs.FS }
+
+func (m previewMigrations) Open(name string) (fs.File, error) {
+	const lifecycle, serving = "00032_llms_txt_source.sql", "00033_serving_chunks.sql"
+	switch name {
+	case lifecycle:
+		name = serving
+	case serving:
+		name = lifecycle
+	}
+	return m.FS.Open(name)
+}
+
+func migrationProvider(ctx context.Context, db *sql.DB) (*goose.Provider, error) {
 	directory, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return nil, err
+	}
+	var preview bool
+	if err := db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks')
+ AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_targets') WHERE name='retained_chunks')
+ AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='knowl_source_lifecycle' AND instr(sql,'llms-txt')=0)`).Scan(&preview); err != nil {
+		return nil, err
+	}
+	if preview {
+		directory = previewMigrations{directory}
 	}
 	return goose.NewProvider(goose.DialectSQLite3, db, directory, goose.WithGoMigrations(operatorOperationsMigration()))
 }
 
 func migrateDatabase(ctx context.Context, db *sql.DB, direction knowl.MigrationDirection) (knowl.MigrationResult, error) {
 	result := knowl.MigrationResult{Backend: migrationBackend, Direction: direction, Steps: []knowl.MigrationStep{}}
-	provider, err := migrationProvider(db)
+	provider, err := migrationProvider(ctx, db)
 	if err != nil {
 		return result, migrationFailure(knowl.MigrationStageConfiguration, err)
 	}

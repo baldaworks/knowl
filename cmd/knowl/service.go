@@ -204,13 +204,17 @@ func configuredSources(configuredSources []SourceConfig) []types.Source {
 				MaxCacheBytes:    configured.Git.MaxCacheBytes,
 			}
 		}
+		var llms *types.LLMSTxtSourceConfig
+		if configured.LLMSTxt != nil {
+			llms = &types.LLMSTxtSourceConfig{URL: configured.LLMSTxt.URL, AllowedHosts: append([]string(nil), configured.LLMSTxt.AllowedHosts...)}
+		}
 		maxDocuments := 0
 		if configured.Sync.MaxDocuments != nil {
 			maxDocuments = *configured.Sync.MaxDocuments
 		}
 		sources = append(sources, types.Source{
 			ID: configured.ID, Type: configured.Type, Enabled: enabled, Priority: configured.Priority,
-			Config: types.SourceConfig{Filesystem: filesystem, Git: git},
+			Config: types.SourceConfig{Filesystem: filesystem, Git: git, LLMSTxt: llms},
 			Sync: types.SourceSyncPolicy{
 				OnStart: configured.Sync.OnStart, Interval: configured.Sync.Interval,
 				RetryInitial: configured.Sync.RetryInitial, RetryMaximum: configured.Sync.RetryMaximum,

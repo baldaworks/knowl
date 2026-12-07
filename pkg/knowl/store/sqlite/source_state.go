@@ -14,7 +14,7 @@ import (
 )
 
 func (store *Store) BeginSync(ctx context.Context, request app.BeginSyncRequest) (knowl.SyncRun, bool, error) {
-	if (request.Type != knowl.SourceTypeFilesystem && request.Type != knowl.SourceTypeGit) || request.Run.Status != knowl.SyncStatusScanning || request.Run.StartedAt.IsZero() || request.Run.CompleteScan || request.Run.Counts != (knowl.SyncCounts{}) || request.Run.FailureClass != "" || request.Run.ContentGeneration != "" || !request.Run.CompletedAt.IsZero() || app.ValidateSyncRun(request.Run) != nil {
+	if (request.Type != knowl.SourceTypeFilesystem && request.Type != knowl.SourceTypeGit && request.Type != knowl.SourceTypeLLMSTxt) || request.Run.Status != knowl.SyncStatusScanning || request.Run.StartedAt.IsZero() || request.Run.CompleteScan || request.Run.Counts != (knowl.SyncCounts{}) || request.Run.FailureClass != "" || request.Run.ContentGeneration != "" || !request.Run.CompletedAt.IsZero() || app.ValidateSyncRun(request.Run) != nil {
 		return knowl.SyncRun{}, false, app.ErrSourceInvalid
 	}
 	if (request.Type == knowl.SourceTypeGit) != (app.ValidateRepositoryIdentity(request.RepositoryIdentity) == nil) || (request.Type != knowl.SourceTypeGit && request.AllowRebind) {
@@ -680,7 +680,7 @@ status IN (?, ?, ?, ?) OR (status = ? AND maintenance_ready = 1 AND EXISTS (
 	SELECT 1 FROM knowl_source_lifecycle AS lifecycle
 	JOIN knowl_sources AS source ON source.scope = knowl_sync_runs.scope AND source.source_id = knowl_sync_runs.source_id
 	WHERE lifecycle.scope = knowl_sync_runs.scope AND lifecycle.source_id = knowl_sync_runs.source_id
-	  AND lifecycle.adapter = CASE source.source_type WHEN 'filesystem' THEN 'wiki-filesystem' WHEN 'git' THEN 'git' END
+	  AND lifecycle.adapter = CASE source.source_type WHEN 'filesystem' THEN 'wiki-filesystem' WHEN 'git' THEN 'git' WHEN 'llms-txt' THEN 'llms-txt' END
 	  AND lifecycle.state = 'active' AND lifecycle.config_digest = knowl_sync_runs.config_digest AND lifecycle.ready = 0
 ))) ORDER BY updated_at, run_id LIMIT ?`, scope, knowl.SyncStatusScanning, knowl.SyncStatusPrepared, knowl.SyncStatusContentCommitted, knowl.SyncStatusProjected, knowl.SyncStatusSucceeded, limit)
 	if err != nil {

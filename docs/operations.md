@@ -247,6 +247,66 @@ No database migration is required. Before rolling back to a Knowl version that
 does not support this setting, remove `max_documents` from every source
 configuration and validate the old configuration before restarting writers.
 
+### llms.txt sources
+
+The `llms-txt` source reads a public HTTPS `llms.txt` inventory and accepts the
+listed Markdown pages through the normal source synchronization lifecycle. A
+site URL resolves to its child `llms.txt`; a direct URL ending in `llms.txt`
+is retained. Queries are preserved. Credentials, fragments, non-HTTPS URLs,
+IP-literal hosts and wildcard allowlists fail configuration validation.
+
+```yaml
+knowl:
+  sources:
+    - id: wi-kg
+      type: llms-txt
+      llms_txt:
+        url: https://wi.kg/
+        allowed_hosts: []
+      sync:
+        on_start: false
+        interval: 30m
+        retry_initial: 30s
+        retry_maximum: 5m
+        max_documents: 1000
+```
+
+The manifest may use a single `Base URL:` declaration. Knowl follows only
+Markdown links in file lists under second-level sections, normalizes and
+deduplicates them, and never recursively crawls links inside an article.
+Same-origin pages are allowed by default. Every other hostname must appear
+exactly in `allowed_hosts`; redirects and Markdown alternates are checked by
+the same policy. Environment proxies, cookies, credentials, authenticated
+sites, browser rendering and HTML-to-Markdown conversion are not supported.
+
+Article requests use `Accept: text/markdown, text/plain;q=0.9,
+text/html;q=0.5`. The actual response `Content-Type` controls handling.
+Markdown and plain UTF-8 bytes are preserved exactly. HTML is accepted only as
+discovery for one `rel=alternate` Markdown representation. An explicitly
+listed `llms-full.txt` is ignored in v1: it is neither fetched nor indexed, so
+it cannot duplicate the individual pages.
+
+One scan is bounded to a 1 MiB manifest, 4 MiB per article or inspected HTML,
+64 MiB total transfer, five redirects, four concurrent fetch slots, 30 seconds
+per request and ten minutes overall. `sync.max_documents` applies after URL
+deduplication. Exceeding a bound fails the whole scan; the prior successful
+snapshot remains authoritative and no partial inventory causes retirement.
+
+ETag and Last-Modified are conditional-fetch hints. A valid `304` reuses only
+the previously cached immutable bytes; revisions always come from SHA-256 of
+the accepted body. The manifest is fetched again after the pages and must be
+byte-identical before the snapshot is published. Stable failures are reported
+as `invalid_manifest`, `unsupported_media`, `forbidden_target`,
+`redirect_policy`, `limit`, `http_transient`, or `unstable_snapshot` without
+including response bodies or resolved private addresses.
+
+Use the existing `knowl source sync wi-kg` and `knowl source status wi-kg`
+commands. Removing the configured source uses normal retirement. Before
+downgrading to a binary without `llms-txt`, retire/remove all such owners; the
+database migration intentionally refuses to discard remaining ownership.
+The complete runnable example is
+[`docs/examples/llms-txt-source.yaml`](examples/llms-txt-source.yaml).
+
 Git sources use the same `source list`, `source sync`, `source status`,
 scheduling, retry, and maintenance lifecycle as filesystem sources. They only
 read HTTPS or SSH remotes and pin a complete scan to one immutable commit.
