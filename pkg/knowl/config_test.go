@@ -526,3 +526,37 @@ func sourceWithSync(root string, syncPolicy domain.SourceSyncPolicy) domain.Sour
 	source.Sync = syncPolicy
 	return source
 }
+
+func TestGitExcludeNormalization(t *testing.T) {
+	root := t.TempDir()
+	s := gitSource("docs", "https://github.com/org/repo.git", "main", nil)
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		want     string
+		invalid  bool
+	}{
+		{"absent", nil, "", false},
+		{"normalize", []string{"tools/**", " **/index.md ", "tools/**"}, "**/index.md,tools/**", false},
+		{"traversal", []string{"../outside"}, "", true},
+		{"invalid glob", []string{"["}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.Config.Git.Exclude = tc.patterns
+			normalized, err := NormalizeSources(filepath.Join(root, "workspace"), root, []domain.Source{s})
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("accepted invalid exclusion")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := normalized[0].Config.Git
+			if strings.Join(cfg.Exclude, ",") != tc.want || strings.Join(cfg.Include, ",") != "**/*.md" {
+				t.Fatalf("unexpected filters: %v / %v", cfg.Include, cfg.Exclude)
+			}
+		})
+	}
+}

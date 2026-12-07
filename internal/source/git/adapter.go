@@ -117,7 +117,11 @@ func (a *Adapter) List(ctx context.Context, source knowl.Source, pageToken strin
 		return knowl.DocumentPage{}, WrapClassified(ClassScanInvalid, err, "invalid include patterns")
 	}
 
-	allDocs, err := a.walker.Walk(ctx, repo.Storer, snapshotHash, matchers)
+	excludes, err := compilePatterns(gitCfg.Exclude)
+	if err != nil {
+		return knowl.DocumentPage{}, WrapClassified(ClassScanInvalid, err, "invalid exclude patterns")
+	}
+	allDocs, err := a.walker.Walk(ctx, repo.Storer, snapshotHash, matchers, excludes...)
 	if err != nil {
 		return knowl.DocumentPage{}, err
 	}

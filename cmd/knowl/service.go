@@ -190,7 +190,7 @@ func configuredSources(configuredSources []SourceConfig) []types.Source {
 		if configured.Git != nil {
 			git = &types.GitSourceConfig{
 				Remote: configured.Git.Remote, Ref: configured.Git.Ref,
-				RefKind: configured.Git.RefKind, Include: configured.Git.Include,
+				RefKind: configured.Git.RefKind, Include: configured.Git.Include, Exclude: configured.Git.Exclude,
 				Flavor: configured.Git.Flavor, URIBase: configured.Git.URIBase,
 				Auth: types.GitAuthConfig{
 					SecretEnv: configured.Git.Auth.SecretEnv,

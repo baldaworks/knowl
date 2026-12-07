@@ -631,6 +631,8 @@ func cloneFilesystemConfig(config knowl.FilesystemSourceConfig) *knowl.Filesyste
 func cloneGitConfig(config knowl.GitSourceConfig) *knowl.GitSourceConfig {
 	config.Include = append([]string(nil), config.Include...)
 	sort.Strings(config.Include)
+	config.Exclude = append([]string(nil), config.Exclude...)
+	sort.Strings(config.Exclude)
 	config.KnownHosts = append([]string(nil), config.KnownHosts...)
 	sort.Strings(config.KnownHosts)
 	// Credential selection and SSH trust material are deployment bindings, not

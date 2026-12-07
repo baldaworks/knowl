@@ -196,6 +196,7 @@ knowl:
         ref: refs/heads/main
         ref_kind: branch
         include: ["docs/**/*.md"]
+        exclude: ["**/index.md", "docs/private/**"]
         flavor: markdown
         uri_base: https://github.com/example/handbook/blob
         auth:
@@ -325,9 +326,11 @@ preserving the last successful checkpoint and active catalog. Set
 repository identity or moved tag, then remove the acknowledgement. Git data
 under `<workspace>/.knowl/cache/git/<source-id>` is a scoped bare cache: Knowl
 fetches only the configured tracked ref, without unrelated branches or tags,
-while retaining the ref's complete history and objects. The `include` patterns
-filter document paths after that transfer; they do not provide partial-clone or
-path-level network filtering. These directories are rebuildable cache, not
+while retaining the ref's complete history and objects. After transfer, Git sources select paths matching `include` (default
+`**/*.md`) and discard matches of `exclude` (default empty) before reading file
+contents or paginating. Both use the same repository-relative glob syntax.
+Changing either list changes the source configuration fingerprint. These
+patterns do not limit network transfer. These directories are rebuildable cache, not
 canonical evidence, and can be removed while Knowl is stopped. A cache created
 by an older Knowl version may retain previously mirrored objects until it is
 removed, but subsequent refreshes use the scoped tracked-ref fetch.

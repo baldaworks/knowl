@@ -60,6 +60,7 @@ type GitSourceConfig struct {
 	Ref              string        `json:"ref"`
 	RefKind          string        `json:"ref_kind,omitempty"`
 	Include          []string      `json:"include,omitempty"`
+	Exclude          []string      `json:"exclude,omitempty"`
 	Flavor           string        `json:"flavor,omitempty"`
 	URIBase          string        `json:"uri_base,omitempty"`
 	Auth             GitAuthConfig `json:"auth,omitempty"`
