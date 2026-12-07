@@ -65,20 +65,27 @@ func openConnection(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// A pre-release SQLite build shipped serving chunks as version 32 before
-// llms.txt landed on main. Swap the SQL only while that layout is present.
-// After Up both schemas converge and normal rollbacks use canonical order.
+// Preview databases applied serving chunks before llms.txt landed on main.
+// Keep the published files intact. Once both migrations have run the schemas
+// are identical and subsequent upgrades use the common stream.
 type previewMigrations struct{ fs.FS }
 
-func (m previewMigrations) Open(name string) (fs.File, error) {
-	const lifecycle, serving = "00032_llms_txt_source.sql", "00033_serving_chunks.sql"
-	switch name {
-	case lifecycle:
-		name = serving
-	case serving:
-		name = lifecycle
+func (m previewMigrations) Glob(pattern string) ([]string, error) {
+	files, err := fs.Glob(m.FS, pattern)
+	if err != nil || pattern != "*.sql" {
+		return files, err
 	}
-	return m.FS.Open(name)
+	preview, err := fs.Glob(m.FS, "preview/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	common := files[:0]
+	for _, file := range files {
+		if file != "00032_llms_txt_source.sql" && file != "00033_serving_chunks.sql" {
+			common = append(common, file)
+		}
+	}
+	return append(common, preview...), nil
 }
 
 func migrationProvider(ctx context.Context, db *sql.DB) (*goose.Provider, error) {
