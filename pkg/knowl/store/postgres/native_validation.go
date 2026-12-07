@@ -20,8 +20,12 @@ type publishedDenseProjection struct {
 // readDenseProjectionTx admits existing publication state without coverage or
 // vector audits. Full integrity is established by publication and maintenance.
 func (store *Store) readDenseProjectionTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, dimensions int) (result publishedDenseProjection, err error) {
+	return store.readProjectionTx(ctx, tx, scope, space, dimensions, false)
+}
+
+func (store *Store) readProjectionTx(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, space string, dimensions int, serving bool) (result publishedDenseProjection, err error) {
 	defer func() { err = denseValidationError(ctx, err) }()
-	current, ready, readErr := dense.ReadPublication(ctx, tx, scope, space, dimensions)
+	current, ready, readErr := dense.ReadPublication(ctx, tx, scope, space, dimensions, serving)
 	if readErr != nil {
 		return result, readErr
 	}

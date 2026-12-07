@@ -65,17 +65,50 @@ func openConnection(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
-func migrationProvider(db *sql.DB) (*goose.Provider, error) {
+// Preview databases applied serving chunks before llms.txt landed on main.
+// Keep the published files intact. Once both migrations have run the schemas
+// are identical and subsequent upgrades use the common stream.
+type previewMigrations struct{ fs.FS }
+
+func (m previewMigrations) Glob(pattern string) ([]string, error) {
+	files, err := fs.Glob(m.FS, pattern)
+	if err != nil || pattern != "*.sql" {
+		return files, err
+	}
+	preview, err := fs.Glob(m.FS, "preview/*.sql")
+	if err != nil {
+		return nil, err
+	}
+	common := files[:0]
+	for _, file := range files {
+		if file != "00032_llms_txt_source.sql" && file != "00033_serving_chunks.sql" {
+			common = append(common, file)
+		}
+	}
+	return append(common, preview...), nil
+}
+
+func migrationProvider(ctx context.Context, db *sql.DB) (*goose.Provider, error) {
 	directory, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return nil, err
+	}
+	var preview bool
+	if err := db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks')
+ AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_targets') WHERE name='retained_chunks')
+ AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='knowl_source_lifecycle' AND instr(sql,'llms-txt')=0)`).Scan(&preview); err != nil {
+		return nil, err
+	}
+	if preview {
+		directory = previewMigrations{directory}
 	}
 	return goose.NewProvider(goose.DialectSQLite3, db, directory, goose.WithGoMigrations(operatorOperationsMigration()))
 }
 
 func migrateDatabase(ctx context.Context, db *sql.DB, direction knowl.MigrationDirection) (knowl.MigrationResult, error) {
 	result := knowl.MigrationResult{Backend: migrationBackend, Direction: direction, Steps: []knowl.MigrationStep{}}
-	provider, err := migrationProvider(db)
+	provider, err := migrationProvider(ctx, db)
 	if err != nil {
 		return result, migrationFailure(knowl.MigrationStageConfiguration, err)
 	}

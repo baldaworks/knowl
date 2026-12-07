@@ -33,7 +33,8 @@ type AppConfig struct {
 
 // WorkspaceConfig controls the workspace root used by Knowl.
 type WorkspaceConfig struct {
-	Path string `mapstructure:"path"`
+	MaxJournalBytes int    `mapstructure:"max_journal_bytes"`
+	Path            string `mapstructure:"path"`
 }
 
 // StorageConfig selects one operational storage backend and its typed options.

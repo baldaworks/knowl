@@ -108,7 +108,7 @@ func (workspace *Workspace) stageHierarchyPlan(ctx context.Context, id knowl.Ope
 	if err != nil {
 		return knowl.StagedChange{}, fmt.Errorf("read canonical log before hierarchy staging: %w", err)
 	}
-	logAfter, err := appendLogEntry(logBefore, manifest, generation)
+	logAfter, err := appendLogEntry(logBefore, manifest, generation, workspace.maxJournalBytes)
 	if err != nil {
 		return knowl.StagedChange{}, err
 	}

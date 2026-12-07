@@ -59,6 +59,7 @@ func (store *Store) rankDensePagesTx(ctx context.Context, tx *sql.Tx, scope know
 	if revisioned {
 		chunks = "knowl_dense_pages d JOIN knowl_dense_chunks c USING(scope,space,page_id,revision)"
 		digest = "d.page_digest"
+		filter += " AND d.served_chunks > 0"
 	}
 	rows, err := tx.QueryContext(ctx, `WITH queries(vector) AS (VALUES `+strings.Join(values, ",")+`),
 		scored AS MATERIALIZED (
@@ -112,7 +113,7 @@ func (store *Store) densePagesTx(ctx context.Context, tx *sql.Tx, scope knowl.Sc
 	if _, err := tx.ExecContext(ctx, `SAVEPOINT knowl_dense_read`); err != nil {
 		return published, nil, errors.Join(sql.ErrTxDone, redactDenseError(ctx, err))
 	}
-	published, err := store.readDenseProjectionTx(ctx, tx, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions)
+	published, err := store.readProjectionTx(ctx, tx, scope, store.embedding.Fingerprint, store.embedding.Space.Dimensions, true)
 	var matches []denseMatch
 	if err == nil && published.State.Mode == knowl.RetrievalDegraded {
 		err = embeddingFailure(published.State.Reason)

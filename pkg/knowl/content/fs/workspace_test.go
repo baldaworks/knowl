@@ -265,11 +265,11 @@ func TestAppendLogEntryProducesDeterministicOKFAudit(t *testing.T) {
 		OperationID: "operation-->1", SchemaDigest: strings.Repeat("a", 64), SourceRefs: []string{"fixture:one@1"},
 		Entries: []stageEntry{{Target: "wiki/entities/one.md", Digest: strings.Repeat("b", 64)}}, LogDate: "2026-08-25",
 	}
-	first, err := appendLogEntry([]byte(rootLogContent), manifest, strings.Repeat("c", 64))
+	first, err := appendLogEntry([]byte(rootLogContent), manifest, strings.Repeat("c", 64), defaultMaxJournalBytes)
 	if err != nil {
 		t.Fatalf("appendLogEntry() error = %v", err)
 	}
-	second, err := appendLogEntry([]byte(rootLogContent), manifest, strings.Repeat("c", 64))
+	second, err := appendLogEntry([]byte(rootLogContent), manifest, strings.Repeat("c", 64), defaultMaxJournalBytes)
 	if err != nil || !slices.Equal(first, second) {
 		t.Fatalf("appendLogEntry() is not deterministic: %v", err)
 	}
@@ -2052,7 +2052,7 @@ func TestWorkspaceStagePlanRejectsInvalidExistingStageReplay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	logAfter, err := appendLogEntry(logBefore, manifest, digestBytes(core))
+	logAfter, err := appendLogEntry(logBefore, manifest, digestBytes(core), defaultMaxJournalBytes)
 	if err != nil {
 		t.Fatalf("append log entry: %v", err)
 	}

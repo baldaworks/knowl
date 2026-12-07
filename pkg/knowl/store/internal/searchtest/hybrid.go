@@ -122,6 +122,8 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 				t.Fatalf("actual hybrid facts: ids=%v report=%+v metadata=%+v calls=%d err=%v", ids, report, metadata, provider.count()-calls, err)
 			}
 		}
+		snap.Pages[0].Body += " revised evidence"
+		snap.Pages[0].Digest += "-revised"
 		if err := index.ProjectWithoutInference(t.Context(), knowl.ContentCommit{Snapshot: snap}); err != nil {
 			t.Fatal(err)
 		}
@@ -140,6 +142,8 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 		if err := fallback.Rebuild(t.Context(), snap); err != nil {
 			t.Fatal(err)
 		}
+		snap.Pages[0].Body += " revised evidence"
+		snap.Pages[0].Digest += "-revised"
 		if err := fallback.ProjectWithoutInference(t.Context(), knowl.ContentCommit{Snapshot: snap}); err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +273,7 @@ func RunHybrid(t *testing.T, factory HybridFactory, projectionMismatch InvalidEr
 			t.Fatalf("model blocked lexical publication: %v", writeErr)
 		}
 		outcome := <-done
-		if outcome.err != nil || outcome.report.Effective != knowl.RetrievalDegraded || outcome.report.Reason != knowl.RetrievalProjectionNotReady {
+		if outcome.err != nil || outcome.report.Effective != knowl.RetrievalHybrid || outcome.report.VectorCandidates != 1 {
 			t.Fatalf("new snapshot read: %+v", outcome)
 		}
 		if provider.count() != 2 {

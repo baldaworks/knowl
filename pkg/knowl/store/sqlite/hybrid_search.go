@@ -136,7 +136,7 @@ func (store *Store) retrieveHybrid(ctx context.Context, scope knowl.ScopeRef, qu
 	denseMatches := make(map[knowl.PageID]hybrid.Chunk)
 	if report.Effective == knowl.RetrievalHybrid {
 		var published publishedDenseProjection
-		published, err = readDenseProjectionTx(ctx, tx, scope, engine.Fingerprint, engine.Space.Dimensions)
+		published, err = readProjectionTx(ctx, tx, scope, engine.Fingerprint, engine.Space.Dimensions, true)
 		state := published.State
 		if err == nil && state.Mode == knowl.RetrievalDegraded {
 			err = embeddingFailure(state.Reason)

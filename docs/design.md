@@ -275,7 +275,8 @@ ready idle scope the collection check is a primary-key read.
 
 SQLite keeps little-endian float32 BLOBs. PostgreSQL stores native pgvector
 values. Base Goose migration 30 introduces desired membership and revision
-progress on both backends. Optional PostgreSQL migration 2 introduces native
+progress on both backends. Migration 32 tracks published chunk counts on
+current memberships and the number retained for serving during a rebuild. Optional PostgreSQL migration 2 introduces native
 revision chunks. Base migrations remain extension-free on PostgreSQL.
 [Operator recovery](postgres.md) documents extension and migration ownership.
 
@@ -294,9 +295,10 @@ operator-selected scope capacity. Full canonical snapshot and lexical
 replacement costs still scale with scope size, as does the database's exact
 cosine scan. The public API exposes the mode of the individual query.
 
-Under lexical policy an incomplete projection serves lexical results with a
-classified reason. Strict policy withholds readiness until the complete current
-scope can serve hybrid retrieval. The worker retries transient provider and
+During refresh, unchanged published pages remain available to hybrid queries.
+Edited and removed memberships lose their serving markers in the lexical
+transaction. If no published vectors remain usable, lexical policy falls back
+to lexical search and strict policy withholds readiness. The worker retries transient provider and
 storage failures, releases cancelled claims, and resumes persisted work on
 restart. If a canonical change survived a failed lexical transaction, the host
 re-reads that scope under a database generation fence. A terminal invalid page

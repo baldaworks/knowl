@@ -85,7 +85,7 @@ func TestSQLiteNativeLifecycleLegacyUpgrade(t *testing.T) {
 	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	assertNativeMigrationState(t, provider, store.db, 32, 0, 0, 1)
+	assertNativeMigrationState(t, provider, store.db, 33, 0, 0, 1)
 	if !reflect.DeepEqual(before, nativeAuthoritativeRows(t, store.db)) {
 		t.Fatal("migration changed authoritative page/raw/source/operation rows")
 	}
@@ -185,9 +185,9 @@ func TestSQLiteNativeLifecycleReuseFailureAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.fail = false // Query inference works; durable state still records provider failure.
-	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalDegraded, knowl.RetrievalUnavailable)
+	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalHybrid, "")
 	store.embedding.FailurePolicy = app.EmbeddingStrict
-	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalFailed, knowl.RetrievalUnavailable)
+	assertSQLiteLifecycleRetrieval(t, store, snapshot.Scope, knowl.RetrievalHybrid, "")
 
 	if err := store.Rebuild(t.Context(), snapshot); err != nil {
 		t.Fatal(err)

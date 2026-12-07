@@ -122,7 +122,7 @@ func resolveScopeWorkspaces(config Config, initialize bool) (*ScopeWorkspaceReso
 		if err := ensureSafeDirectoryTree(hostRoot, controlRoot); err != nil {
 			return nil, err
 		}
-		workspace, openErr := contentfs.New(root, contentfs.WithControlRoot(controlRoot, hostRoot))
+		workspace, openErr := contentfs.New(root, contentfs.WithMaxJournalBytes(normalized.MaxJournalBytes), contentfs.WithControlRoot(controlRoot, hostRoot))
 		if openErr != nil {
 			return nil, fmt.Errorf("open scope %q workspace: %w", context.Name, openErr)
 		}
