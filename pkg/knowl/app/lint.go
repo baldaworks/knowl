@@ -266,7 +266,7 @@ func lintLog(inspection knowl.WorkspaceInspection) []knowl.LintFinding {
 	type commitIdentity struct{ operationID, generation string }
 	seenCommits := make(map[commitIdentity]logRecord)
 	limits := okf.DefaultLimits()
-	if len(inspection.Log.Content) > limits.MaxBytes && len(inspection.Log.Content) <= 64<<20 {
+	if len(inspection.Log.Content) > limits.MaxBytes && len(inspection.Log.Content) <= okf.MaxLogBytes {
 		limits.MaxBytes = len(inspection.Log.Content)
 	}
 	logDocument, err := okf.ValidateLog("log.md", []byte(inspection.Log.Content), limits)

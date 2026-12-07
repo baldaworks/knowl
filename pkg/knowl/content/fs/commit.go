@@ -134,7 +134,7 @@ func (workspace *Workspace) commitMaintainer(ctx context.Context, staged knowl.S
 	if !slices.Equal(persistedLinkDiagnostics, derivedDiagnostics) {
 		return knowl.ContentCommit{}, ErrPlanConflict
 	}
-	logAfter, err := appendLogEntry(logBefore, manifest, generation)
+	logAfter, err := appendLogEntry(logBefore, manifest, generation, workspace.maxJournalBytes)
 	if err != nil {
 		return knowl.ContentCommit{}, err
 	}
@@ -242,7 +242,7 @@ func (workspace *Workspace) commitHierarchy(ctx context.Context, staged knowl.St
 	if err := workspace.validateProspectiveHierarchyLocked(mutations); err != nil {
 		return knowl.ContentCommit{}, err
 	}
-	logAfter, err := appendLogEntry(logBefore, manifest, generation)
+	logAfter, err := appendLogEntry(logBefore, manifest, generation, workspace.maxJournalBytes)
 	if err != nil {
 		return knowl.ContentCommit{}, err
 	}
@@ -505,15 +505,19 @@ func contentCommit(operationID, generation string, files []string, diagnostics [
 	return knowl.ContentCommit{OperationID: operationID, Generation: generation, Files: append([]string(nil), files...), Diagnostics: append([]knowl.MaintenanceDiagnostic(nil), diagnostics...), CommittedAt: time.Now().UTC()}
 }
 
-func appendLogEntry(existing []byte, manifest stageManifest, generation string) ([]byte, error) {
+func appendLogEntry(existing []byte, manifest stageManifest, generation string, maxBytes int) ([]byte, error) {
 	entry, err := json.Marshal(logEntry{OperationID: manifest.OperationID, Generation: generation, SchemaDigest: manifest.SchemaDigest, SourceRefs: append([]string(nil), manifest.SourceRefs...), Files: entryTargets(manifest.Entries)})
 	if err != nil {
 		return nil, fmt.Errorf("marshal commit log entry: %w", err)
 	}
 	if manifest.LogDate == "" {
-		return appendLegacyLogEntry(existing, entry), nil
+		after := appendLegacyLogEntry(existing, entry)
+		if len(after) > maxBytes {
+			return nil, fmt.Errorf("canonical log exceeds %d bytes: %w", maxBytes, ErrWorkspaceInvalid)
+		}
+		return after, nil
 	}
-	limits := okfLimits(defaultMaxBytes)
+	limits := journalLimits(maxBytes)
 	logDocument, err := okf.ValidateLog("log.md", existing, limits)
 	if err != nil {
 		return nil, fmt.Errorf("parse canonical OKF log: %w", ErrWorkspaceInvalid)

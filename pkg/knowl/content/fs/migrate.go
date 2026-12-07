@@ -116,13 +116,16 @@ func (workspace *Workspace) planOKFMigrationLocked() ([]canonicalCommitEntry, er
 		return nil, fmt.Errorf("inspect legacy workspace: %w", err)
 	}
 	sort.Strings(paths)
-	limits := okfLimits(workspace.maxSourceBytes)
 	entries := make([]canonicalCommitEntry, 0, len(paths)+1)
 	for _, target := range paths {
 		absolute := filepath.Join(workspace.root, filepath.FromSlash(target))
 		content, err := os.ReadFile(absolute)
 		if err != nil {
 			return nil, fmt.Errorf("read migration target %q: %w", target, err)
+		}
+		limits := okfLimits(workspace.maxSourceBytes)
+		if target == canonicalLogPath {
+			limits = journalLimits(workspace.maxJournalBytes)
 		}
 		if len(content) > limits.MaxBytes {
 			return nil, fmt.Errorf("migration target %q exceeds byte limit: %w", target, ErrWorkspaceInvalid)

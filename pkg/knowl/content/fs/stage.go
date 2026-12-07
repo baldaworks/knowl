@@ -201,7 +201,7 @@ func (workspace *Workspace) stagePlan(ctx context.Context, plan knowl.ValidatedE
 		return knowl.StagedChange{}, fmt.Errorf("read canonical log: %w", err)
 	}
 	generation := digestBytes(coreMetadata)
-	logAfter, err := appendLogEntry(logBefore, manifest, generation)
+	logAfter, err := appendLogEntry(logBefore, manifest, generation, workspace.maxJournalBytes)
 	if err != nil {
 		return knowl.StagedChange{}, err
 	}
