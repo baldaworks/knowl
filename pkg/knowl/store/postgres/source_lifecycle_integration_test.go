@@ -294,10 +294,13 @@ candidate_digest = ?, checkpoint = ?, updated_at = ? WHERE run_id = ?`, knowl.Sy
 		strings.Repeat("e", 64), "legacy-checkpoint", base, mismatchRun.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 23); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db, dsn: parsed.String()}
+	if result, err := store.PruneSyncBatch(ctx, scope, 1); err != nil || result.More || result.Removed != 0 {
+		t.Fatalf("legacy recovery staging affected: %v %v", result, err)
+	}
 	for index, test := range tests {
 		state := prepared[test.name]
 		read, err := store.PreparedSync(ctx, scope, state.RunID)
@@ -654,4 +657,18 @@ func testPostgresSourceLifecycleMutationLockCancellation(t *testing.T, store *St
 			}
 		})
 	}
+}
+
+func TestPostgresSyncRetention(t *testing.T) {
+	dsn := nativeOracleContainer(t)
+	runSourceReadinessMigrationPostgres(t, dsn)
+	target := nativeDatabase(t, dsn, "retention")
+	s, err := Open(t.Context(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	storetest.CheckRetention(t, s.db, s)
+	storetest.CheckRetentionGrowth(t, s.db, s)
+	storetest.CheckRetentionBounds(t, s.db, s)
 }

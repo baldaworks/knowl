@@ -420,3 +420,63 @@ func TestVerticalLegacyMirrorCleanupPreservesSemanticWiki(t *testing.T) {
 		t.Fatalf("semantic page changed = %q, %v", curated, err)
 	}
 }
+
+func TestRetentionPreservesNextSync(t *testing.T) {
+	checkRetentionRecovery(t, func(bool) *verticalEnv { return newVerticalEnv(t) })
+}
+
+func checkRetentionRecovery(t *testing.T, setup func(bool) *verticalEnv) {
+	t.Helper()
+	exercise := func(prune bool) knowl.SyncCounts {
+		env := setup(prune)
+		ctx := t.Context()
+		for _, path := range []string{"first.md", "removed.md"} {
+			writeVerticalFile(t, env.sourceRoot, path, "# Initial\n")
+		}
+		syncOne := func() Result {
+			result, err := env.service.SyncSource(ctx, env.scope, env.primary())
+			requireSyncSuccess(t, result, err)
+			return result
+		}
+		first := syncOne()
+		latest := syncOne()
+		writeVerticalFile(t, env.sourceRoot, "recovery.md", "# Interrupted\n")
+		if prune {
+			env.service.state = &flakyFinalizeState{SourceStateStore: env.state, finalizeFailures: 1}
+			parked, parkErr := env.service.SyncSource(ctx, env.scope, env.primary())
+			if parkErr == nil || parked.Run.Status != knowl.SyncStatusProjected {
+				t.Fatalf("expected projected run: %v %v", parked.Run.Status, parkErr)
+			}
+			env.service.state = env.state
+			store := env.state.(app.SyncRetentionStore)
+			for {
+				r, err := store.PruneSyncBatch(ctx, env.scope, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !r.More {
+					break
+				}
+			}
+			if _, err := env.state.PreparedSync(ctx, env.scope, first.Run.ID); !errors.Is(err, app.ErrSyncStateTransition) {
+				t.Fatal(err)
+			}
+			if _, err := env.state.PreparedSync(ctx, env.scope, latest.Run.ID); err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := env.service.Recover(ctx, env.scope, []knowl.Source{env.primary()})
+			if err != nil || len(recovered) != 1 || recovered[0].Run.ID != parked.Run.ID || recovered[0].Run.Status != knowl.SyncStatusSucceeded {
+				t.Fatalf("recovery after pruning: %v %v", recovered, err)
+			}
+		} else {
+			syncOne()
+		}
+		writeVerticalFile(t, env.sourceRoot, "first.md", "# Changed\n")
+		writeVerticalFile(t, env.sourceRoot, "new.md", "# New\n")
+		removeVerticalFile(t, env.sourceRoot, "removed.md")
+		return syncOne().Run.Counts
+	}
+	if control, actual := exercise(false), exercise(true); actual != control || actual.Added != 1 || actual.Updated != 1 || actual.Deleted != 1 {
+		t.Fatalf("counts %v vs %v", control, actual)
+	}
+}

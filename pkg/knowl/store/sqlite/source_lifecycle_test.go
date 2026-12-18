@@ -267,7 +267,7 @@ candidate_digest = ?, checkpoint = ?, updated_at = ? WHERE run_id = ?`, knowl.Sy
 		strings.Repeat("e", 64), "legacy-checkpoint", formatTime(base), mismatchRun.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := provider.UpTo(ctx, 23); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db}
@@ -394,5 +394,54 @@ func TestSQLiteSourceLifecycleMutationsCancelWhileWriterLockIsContended(t *testi
 				t.Fatal("mutation did not cancel while writer lock was contended")
 			}
 		})
+	}
+}
+
+func TestSQLiteSyncRetention(t *testing.T) {
+	s, err := Open(t.Context(), t.TempDir()+"/retention.sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	storetest.CheckRetention(t, s.db, s)
+	storetest.CheckRetentionGrowth(t, s.db, s)
+	storetest.CheckRetentionBounds(t, s.db, s)
+}
+
+func TestSQLiteRetentionAtomicRetry(t *testing.T) {
+	ctx := t.Context()
+	path := t.TempDir() + "/retry.sqlite"
+	open := func() *Store {
+		s, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		return s
+	}
+	s := open()
+	check := storetest.LegacySync(t, s.db)
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER block_pruning BEFORE DELETE ON knowl_sync_candidates BEGIN SELECT RAISE(ABORT,'stop'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PruneSyncBatch(ctx, "legacy", 2); err == nil {
+		t.Fatal("expected interrupted pruning")
+	}
+	check()
+	if _, err := s.db.ExecContext(ctx, `DROP TRIGGER block_pruning`); err != nil {
+		t.Fatal(err)
+	}
+	peer := open()
+	results := make(chan error, 2)
+	for _, store := range []*Store{s, peer} {
+		go func() { _, err := store.PruneSyncBatch(ctx, "legacy", 2); results <- err }()
+	}
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, err := s.PruneSyncBatch(ctx, "legacy", 2); err != nil || r.More {
+		t.Fatalf("pending after retry: %v %v", r, err)
 	}
 }

@@ -40,6 +40,7 @@ type composedRuntime struct {
 	sourceLifecycle     app.SourceLifecycleStore
 	retirementCommitter app.RetirementCommitter
 	sourceSync          *reconcile.Service
+	retention           app.SyncRetentionStore
 	sources             []domain.Source
 	sourceObserver      SourceObserver
 	scheduler           *operationScheduler
@@ -155,6 +156,7 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 	runtime.operations = store.operations
 	runtime.index = store.index
 	runtime.sourceState = store.sources
+	runtime.retention = store.retention
 	runtime.sourceLifecycle = store.lifecycle
 	maintenance, err := newScopedMaintenanceContent(runtime.workspaces, runtime.sourceLifecycle, config.IngestOptions.ApplyCoordinator)
 	if err != nil {
@@ -403,12 +405,17 @@ func newHost(runtime composedRuntime) (*Host, error) {
 			scheduled = append(scheduled, scopedSource{Scope: scope.Ref, Source: source})
 		}
 	}
+	var retention *retentionHandle
+	syncOne := func(ctx context.Context, scope domain.ScopeRef, source domain.Source) (reconcile.Result, error) {
+		defer retention.signal()
+		return runtime.sourceSync.SyncSource(ctx, scope, source)
+	}
 	var sourceJobs *sourceScheduler
 	var err error
 	if len(scheduled) == 0 {
-		sourceJobs, err = newSourceScheduler(runtime.sourceSync.SyncSource, runtime.config.Scope, nil, runtime.sourceObserver, sourceSchedulerOptions{})
+		sourceJobs, err = newSourceScheduler(syncOne, runtime.config.Scope, nil, runtime.sourceObserver, sourceSchedulerOptions{})
 	} else {
-		sourceJobs, err = newMultiScopeSourceScheduler(runtime.sourceSync.SyncSource, scheduled, runtime.sourceObserver, sourceSchedulerOptions{})
+		sourceJobs, err = newMultiScopeSourceScheduler(syncOne, scheduled, runtime.sourceObserver, sourceSchedulerOptions{})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("compose source scheduler: %w", err)
@@ -529,6 +536,8 @@ func newHost(runtime composedRuntime) (*Host, error) {
 		mux.Handle("/operator/v1/", httpserver.WithFacadePolicy(httpserver.NewOperatorHandler(host.operator, host.Ready), runtime.config.OperatorToken, httpserver.FacadePolicy{RequireToken: runtime.config.Web.AuthMode != AuthModePublic, ReadOnly: true}))
 	}
 	host.handler = mux
+	retention = joinRetention(runtime.config, runtime.retention, runtime.closer)
+	host.closer = retention
 	return host, nil
 }
 

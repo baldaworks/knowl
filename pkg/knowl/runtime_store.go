@@ -20,6 +20,7 @@ type operationalStore struct {
 	operations app.OperationStore
 	index      app.SearchIndex
 	sources    app.SourceStateStore
+	retention  app.SyncRetentionStore
 	lifecycle  app.SourceLifecycleStore
 	closer     io.Closer
 	checker    projectionChecker
@@ -53,6 +54,7 @@ func openStoreWithWake(ctx context.Context, config Config, wake, retry func(doma
 			operations: store,
 			index:      store,
 			sources:    store,
+			retention:  store,
 			lifecycle:  store,
 			closer:     store,
 			checker:    store,
@@ -66,6 +68,7 @@ func openStoreWithWake(ctx context.Context, config Config, wake, retry func(doma
 			operations: store,
 			index:      store,
 			sources:    store,
+			retention:  store,
 			lifecycle:  store,
 			closer:     store,
 			checker:    store,
