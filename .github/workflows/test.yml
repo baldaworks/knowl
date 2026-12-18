@@ -115,7 +115,7 @@ jobs:
         run: npm install --global '@omnidist/omnidist@0.1.40'
 
       - name: Verify checked-in release contract
-        run: go run ./internal/cmd/releasecheck --version 0.8.1
+        run: go run ./internal/cmd/releasecheck --version 0.9.0
 
       - name: Build native artifacts
         run: omnidist --profile default build
