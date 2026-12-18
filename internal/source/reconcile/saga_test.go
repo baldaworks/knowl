@@ -198,6 +198,9 @@ func TestSagaReadinessFailureAfterFinalizeRecoversWithoutNewSync(t *testing.T) {
 	if err != nil || state.Ready {
 		t.Fatalf("parked lifecycle = %#v, %v", state, err)
 	}
+	if r, pruneErr := harness.state.(app.SyncRetentionStore).PruneSyncBatch(t.Context(), harness.scope, 1); pruneErr != nil || r.Removed != 0 {
+		t.Fatalf("pruned pending readiness: %v %v", r, pruneErr)
+	}
 	fetches := harness.adapter.fetches
 	restarted, err := NewService(Dependencies{
 		Adapters: harness.service.adapters, State: harness.state, Content: harness.workspace,
@@ -387,6 +390,9 @@ func TestSagaSurvivesProcessRestartAtEveryPersistedStage(t *testing.T) {
 			harness.service.state = reopened
 			harness.state = reopened
 			harness.service.search = reopened
+			if r, pruneErr := reopened.PruneSyncBatch(ctx, harness.scope, 1); pruneErr != nil || r.Removed != 0 {
+				t.Fatalf("pruned parked run: %v %v", r, pruneErr)
+			}
 			results, recErr := harness.service.Recover(ctx, harness.scope, []knowl.Source{harness.source(knowl.SourceFlavorMarkdown)})
 			if recErr != nil || len(results) != 1 || results[0].Run.Status != knowl.SyncStatusSucceeded || results[0].Run.ID != parked.Run.ID {
 				t.Fatalf("restart recovery = %#v, %v", results, recErr)

@@ -3,6 +3,7 @@ package knowl_test
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -366,6 +367,25 @@ func TestHostSourceRegistryAndProductionSync(t *testing.T) {
 	all, err := host.SyncAll(ctx)
 	if err != nil || len(all.Results) != 1 || all.Results[0].SourceID != runtimeZetaSourceID {
 		t.Fatalf("SyncAll = %#v, %v", all, err)
+	}
+	db, dbErr := sql.Open("sqlite", config.StorePath)
+	if dbErr != nil {
+		t.Fatal(dbErr)
+	}
+	defer func() { _ = db.Close() }()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var state int
+		if e := db.QueryRowContext(ctx, "SELECT staging_state FROM knowl_sync_runs WHERE run_id=?", result.Run.ID).Scan(&state); e != nil {
+			t.Fatal(e)
+		}
+		if state == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("automatic pruning stalled")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if err := host.Stop(ctx); err != nil {
 		t.Fatalf("stop source Host: %v", err)

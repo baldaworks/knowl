@@ -432,6 +432,45 @@ saved attempt reports where available; selected context is what the maintainer
 read, not a changed-page list. Older operations may have no reports. Missing
 reports mean unavailable, rather than failed retrieval or zero work.
 
+## Synchronization history and disk space
+
+Before upgrading, stop all writers and take a verified backup of the workspace
+and database. Test restoring it separately. Leave free space for migration
+indexes, the SQLite WAL or PostgreSQL WAL, and ongoing syncs. Old binaries
+cannot interpret expired staging. Rolling back after cleanup starts requires
+restoring the backup. A schema downgrade cannot recreate discarded rows.
+
+After migration and initial recovery, opening a Host starts background cleanup
+even when no sources are scheduled. Commands that open a Host can trigger
+cleanup. Every manual or scheduled sync attempt signals the worker again,
+including failed attempts. Hosts using the same configured database path or
+connection string in one process share a worker. A standalone migration only
+changes the schema. Keep a Host running to drain an existing backlog.
+
+For each scope and source, Knowl retains the last successful staging set and
+all runs needed for recovery, including pending source readiness. It keeps
+summaries, errors, checkpoints and current document heads. Once cleanup starts
+for a historical run, ScanDocuments and PreparedSync return
+`app.ErrSyncStateTransition` for it. Reactivating an owner can require a new
+sync. History summaries still grow with the number of attempts.
+
+Each transaction removes at most 1,024 rows across `knowl_sync_seen` and
+`knowl_sync_candidates`. Interrupted work resumes on retry or restart. If
+a batch fails, check database availability, disk space and lock contention.
+The worker logs a warning and retries after a minute. To check progress on a
+quiet database, compare these counts over time. Large tables can make exact
+counts expensive.
+
+```sql
+SELECT staging_state, count(*) FROM knowl_sync_runs GROUP BY staging_state;
+SELECT count(*) FROM knowl_sync_seen;
+SELECT count(*) FROM knowl_sync_candidates;
+```
+
+State 0 is readable, 1 is being removed, and 2 is complete. Expect protected
+rows to remain. SQLite reuses freed pages without automatically shrinking the
+file. Knowl does not run VACUUM during cleanup.
+
 ## Optional embeddings
 
 Search configuration, full-page coverage, external APIs, local TEI and rebuild

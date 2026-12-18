@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/syncretention"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -100,10 +101,18 @@ func (store *Store) ScanDocuments(ctx context.Context, scope knowl.ScopeRef, id 
 	if strings.TrimSpace(string(scope)) == "" || app.ValidateSyncRunID(id) != nil || app.ValidateScanDocumentLimit(limit) != nil {
 		return nil, app.ErrSourceInvalid
 	}
-	if _, err := syncRunQuery(ctx, store.db, scope, id); err != nil {
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
 		return nil, err
 	}
-	rows, err := sourceQuery(ctx, store.db, `SELECT descriptor FROM knowl_sync_seen WHERE run_id = ? ORDER BY ordinal LIMIT ?`, id, limit)
+	defer func() { _ = tx.Rollback() }()
+	if err = syncretention.CheckReadable(ctx, tx, scope, id); err != nil {
+		return nil, err
+	}
+	if _, err := syncRunQuery(ctx, tx, scope, id); err != nil {
+		return nil, err
+	}
+	rows, err := sourceQuery(ctx, tx, `SELECT descriptor FROM knowl_sync_seen WHERE run_id = ? ORDER BY ordinal LIMIT ?`, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read scan documents: %w", err)
 	}
@@ -261,7 +270,15 @@ func (store *Store) PreparedSync(ctx context.Context, scope knowl.ScopeRef, id k
 	if strings.TrimSpace(string(scope)) == "" || app.ValidateSyncRunID(id) != nil {
 		return app.PreparedSyncRead{}, app.ErrSourceInvalid
 	}
-	run, err := syncRunQuery(ctx, store.db, scope, id)
+	tx, err := store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return app.PreparedSyncRead{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = syncretention.CheckReadable(ctx, tx, scope, id); err != nil {
+		return app.PreparedSyncRead{}, err
+	}
+	run, err := syncRunQuery(ctx, tx, scope, id)
 	if err != nil {
 		return app.PreparedSyncRead{}, err
 	}
@@ -270,14 +287,14 @@ func (store *Store) PreparedSync(ctx context.Context, scope knowl.ScopeRef, id k
 	default:
 		return app.PreparedSyncRead{}, app.ErrSyncStateTransition
 	}
-	documents, err := loadPreparedCandidateRows(ctx, store.db, run)
+	documents, err := loadPreparedCandidateRows(ctx, tx, run)
 	if err != nil {
 		return app.PreparedSyncRead{}, err
 	}
 	storedDigest := ""
 	maintenanceReady := false
 	digestVersion := 0
-	if err := sourceQueryRow(ctx, store.db, `SELECT candidate_digest, maintenance_ready, prepared_digest_version FROM knowl_sync_runs WHERE run_id = ?`, id).Scan(&storedDigest, &maintenanceReady, &digestVersion); err != nil {
+	if err := sourceQueryRow(ctx, tx, `SELECT candidate_digest, maintenance_ready, prepared_digest_version FROM knowl_sync_runs WHERE run_id = ?`, id).Scan(&storedDigest, &maintenanceReady, &digestVersion); err != nil {
 		return app.PreparedSyncRead{}, fmt.Errorf("read prepared digest: %w", err)
 	}
 	canonical, err := app.PreparedSyncDigestVersioned(app.PreparedSyncState{RunID: run.ID, Scope: run.Scope, SourceID: run.SourceID, CompleteScan: true, MaintenanceReady: maintenanceReady, Checkpoint: run.Checkpoint, Counts: run.Counts, Documents: documents}, app.PreparedSyncDigestVersion(digestVersion))
@@ -664,13 +681,7 @@ func (store *Store) ResumableSyncRuns(ctx context.Context, scope knowl.ScopeRef,
 		return nil, app.ErrSourceInvalid
 	}
 	rows, err := sourceQuery(ctx, store.db, syncRunSelect+` WHERE scope = ? AND (
-status IN (?, ?, ?, ?) OR (status = ? AND maintenance_ready = TRUE AND EXISTS (
-	SELECT 1 FROM knowl_source_lifecycle AS lifecycle
-	JOIN knowl_sources AS source ON source.scope = knowl_sync_runs.scope AND source.source_id = knowl_sync_runs.source_id
-	WHERE lifecycle.scope = knowl_sync_runs.scope AND lifecycle.source_id = knowl_sync_runs.source_id
-	  AND lifecycle.adapter = CASE source.source_type WHEN 'filesystem' THEN 'wiki-filesystem' WHEN 'git' THEN 'git' WHEN 'llms-txt' THEN 'llms-txt' END
-	  AND lifecycle.state = 'active' AND lifecycle.config_digest = knowl_sync_runs.config_digest AND lifecycle.ready = FALSE
-))) ORDER BY updated_at, run_id LIMIT ?`, scope, knowl.SyncStatusScanning, knowl.SyncStatusPrepared, knowl.SyncStatusContentCommitted, knowl.SyncStatusProjected, knowl.SyncStatusSucceeded, limit)
+status IN (?, ?, ?, ?) OR (status = ? AND `+syncretention.PendingReady+`)) ORDER BY updated_at, run_id LIMIT ?`, scope, knowl.SyncStatusScanning, knowl.SyncStatusPrepared, knowl.SyncStatusContentCommitted, knowl.SyncStatusProjected, knowl.SyncStatusSucceeded, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list resumable sync runs: %w", err)
 	}
@@ -863,4 +874,29 @@ func bindSourceQuery(query string) string {
 		_, _ = fmt.Fprintf(&builder, "$%d", position)
 	}
 	return builder.String()
+}
+
+// Lock source and lifecycle before Batch rechecks eligibility and locks the run.
+// Lock the authority first when present, following lifecycle reconciliation order.
+func lockSyncSource(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, source string) error {
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM knowl_source_lifecycle_authority WHERE scope=$1 FOR UPDATE`, scope); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM knowl_source_lifecycle WHERE scope=$1 AND source_id=$2 ORDER BY adapter FOR UPDATE`, scope, source); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `SELECT 1 FROM knowl_sources WHERE scope=$1 AND source_id=$2 FOR UPDATE`, scope, source)
+	return err
+}
+
+func (store *Store) SyncScopes(ctx context.Context) ([]knowl.ScopeRef, error) {
+	return syncretention.Scopes(ctx, store.db)
+}
+
+func (store *Store) PruneSyncBatch(ctx context.Context, scope knowl.ScopeRef, limit int) (app.SyncPruneResult, error) {
+	if err := store.mu.LockContext(ctx); err != nil {
+		return app.SyncPruneResult{}, err
+	}
+	defer store.mu.Unlock()
+	return syncretention.Batch(ctx, store.db, scope, limit, lockSyncSource)
 }
