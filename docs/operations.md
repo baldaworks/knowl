@@ -673,6 +673,13 @@ Unrelated source configuration changes do not invalidate an otherwise current
 stage. Once canonical publication has committed, journal and projection replay
 complete even if source authority subsequently changes.
 
+On startup Knowl checks older wiki-filesystem manifests that lack a source
+document. The raw bytes must match the manifest digest. A matching accepted
+operation in the same scope must provide an unambiguous document with the same
+identity, revision, media type, digest and manifest location. The verified
+document is used in memory only. Keep the original operational database with
+the workspace when restoring these sources.
+
 For a missing historical owner, leave the normal worker running and inspect
 adapter-qualified status again after discovery. Before discovery it can still
 report `retirement.unowned_ref`; this does not create a lifecycle row. Missing

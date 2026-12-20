@@ -140,11 +140,9 @@ func normalizeScopeConfiguration(config Config) (Config, error) {
 		if ref == "" {
 			ref = DefaultScope
 		}
-		sources, normalizeErr := normalizeSources(config.Workspace, "", config.Sources)
-		if normalizeErr != nil {
-			return Config{}, normalizeErr
-		}
-		scopes = []ScopeConfig{{Name: validatedDefault, Ref: ref, Sources: sources}}
+		// The shared loop below normalizes each source exactly once. A second
+		// pass hashes the already normalized Git repository identity again.
+		scopes = []ScopeConfig{{Name: validatedDefault, Ref: ref, Sources: config.Sources}}
 	} else {
 		if len(config.Sources) != 0 && config.scopeRegistry == nil {
 			return Config{}, fmt.Errorf("%w: legacy sources and scopes cannot both be configured", ErrScopeConfigInvalid)

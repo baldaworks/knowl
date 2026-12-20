@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	contentfs "github.com/baldaworks/knowl/pkg/knowl/content/fs"
 	"github.com/baldaworks/knowl/pkg/knowl/provider"
 	"github.com/baldaworks/knowl/pkg/knowl/store/postgres"
 	"github.com/baldaworks/knowl/pkg/knowl/store/sqlite"
@@ -17,6 +18,7 @@ type projectionChecker interface {
 }
 
 type operationalStore struct {
+	legacy     contentfs.LegacySourceReader
 	operations app.OperationStore
 	index      app.SearchIndex
 	sources    app.SourceStateStore
@@ -52,6 +54,7 @@ func openStoreWithWake(ctx context.Context, config Config, wake, retry func(doma
 		}
 		return operationalStore{
 			operations: store,
+			legacy:     store,
 			index:      store,
 			sources:    store,
 			retention:  store,
@@ -66,6 +69,7 @@ func openStoreWithWake(ctx context.Context, config Config, wake, retry func(doma
 		}
 		return operationalStore{
 			operations: store,
+			legacy:     store,
 			index:      store,
 			sources:    store,
 			retention:  store,

@@ -146,6 +146,10 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 		return composedRuntime{}, err
 	}
 	runtime.closer = store.closer
+	if err = config.preserveLegacyGitIdentity(ctx, store.sources); err != nil {
+		return composedRuntime{}, err
+	}
+	runtime.config = config
 	if runtime.dense != nil {
 		projector, ok := store.index.(durableProjector)
 		if !ok {
@@ -164,6 +168,9 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 	}
 	retirementCommitter := &scopedRetirementCommitter{byScope: make(map[domain.ScopeRef]*hostRetirementCommitter, len(runtime.workspaces.ordered))}
 	for _, resolved := range runtime.workspaces.ordered {
+		if err := resolved.Workspace.RecoverLegacyOwners(ctx, resolved.Ref, store.legacy); err != nil {
+			return composedRuntime{}, err
+		}
 		bound := maintenance.byScope[resolved.Ref]
 		committer, commitErr := newHostRetirementCommitter(bound.coordinator, runtime.sourceLifecycle, resolved.Workspace, bound)
 		if commitErr != nil {
