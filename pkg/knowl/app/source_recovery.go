@@ -65,8 +65,10 @@ func ValidateOrphanSourceOperationRead(request OrphanSourceOperationReadRequest)
 	return nil
 }
 
+// SourceOperationID includes the original document path. A cursor must accept
+// the full stored key. The encoded proof has its own total byte limit.
 func validRecoveryOperationID(id knowl.OperationID, empty bool) bool {
-	return (empty || id != "") && len(id) <= 256 && strings.TrimSpace(string(id)) == string(id) && !strings.ContainsAny(string(id), "\x00\r\n")
+	return (empty || id != "") && strings.TrimSpace(string(id)) == string(id) && !strings.ContainsAny(string(id), "\x00\r\n")
 }
 
 func ValidateSourceLifecycleRecovery(request SourceLifecycleRecoveryRequest) error {
