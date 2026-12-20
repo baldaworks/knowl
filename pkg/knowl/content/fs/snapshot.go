@@ -329,7 +329,7 @@ func (workspace *Workspace) inspectRawSourcesLocked(scope knowl.ScopeRef) ([]kno
 				record.ErrorClass = rawManifestInvalidClass
 				return nil
 			}
-			accepted, acceptedErr := manifest.accepted()
+			accepted, acceptedErr := workspace.acceptedManifest(manifest)
 			if acceptedErr != nil {
 				record.ErrorClass = rawManifestInvalidClass
 				return nil

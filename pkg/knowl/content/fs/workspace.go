@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/okf"
+	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 	"github.com/gofrs/flock"
 )
 
@@ -42,6 +43,7 @@ const (
 
 // Workspace owns canonical filesystem content for one local Knowl workspace.
 type Workspace struct {
+	legacyOwners    map[knowl.AcceptedSource]knowl.SourceDocument
 	root            string
 	controlRoot     string
 	controlBoundary string

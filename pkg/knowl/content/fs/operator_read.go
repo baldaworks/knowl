@@ -101,7 +101,7 @@ func (workspace *Workspace) SourceRevision(ctx context.Context, scope knowl.Scop
 		return knowl.OperatorSourceRevision{}, operatorReadError(err, app.ErrOperatorSourceRevisionNotFound)
 	}
 	defer raw.close()
-	sources, err := operatorSourceManifests(ctx, raw, scope)
+	sources, err := workspace.operatorSourceManifests(ctx, raw, scope)
 	if err != nil {
 		return knowl.OperatorSourceRevision{}, err
 	}
@@ -193,7 +193,7 @@ func (workspace *Workspace) operatorSources(ctx context.Context, scope knowl.Sco
 		return nil, operatorReadError(err, app.ErrOperatorWorkspaceUnavailable)
 	}
 	defer raw.close()
-	return operatorSourceManifests(ctx, raw, scope)
+	return workspace.operatorSourceManifests(ctx, raw, scope)
 }
 
 // ResolveAcceptedSources authenticates exact source refs against the
@@ -264,7 +264,7 @@ func (workspace *Workspace) ResolveAcceptedSources(ctx context.Context, scope kn
 		if yaml.Unmarshal(content, &manifest) != nil {
 			return nil, app.ErrSourceInvalid
 		}
-		source, acceptedErr := manifest.accepted()
+		source, acceptedErr := workspace.acceptedManifest(manifest)
 		if acceptedErr != nil || !validSourceManifest(manifest) || app.ValidateAcceptedProvenanceDescriptor(source) != nil ||
 			source.Scope != scope || source.ManifestRef != workspaceRawDir+"/"+relative {
 			return nil, app.ErrSourceInvalid
@@ -375,7 +375,7 @@ func prepareAcceptedSourceResolveRequests(ctx context.Context, scope knowl.Scope
 
 // operatorSourceManifests reads bounded manifests only. A source ref is compared
 // to accepted identities, never interpreted as an address or a file path.
-func operatorSourceManifests(ctx context.Context, raw *readRoot, scope knowl.ScopeRef) (map[string]knowl.AcceptedSource, error) {
+func (workspace *Workspace) operatorSourceManifests(ctx context.Context, raw *readRoot, scope knowl.ScopeRef) (map[string]knowl.AcceptedSource, error) {
 	sources := make(map[string]knowl.AcceptedSource)
 	ambiguous := make(map[string]struct{})
 	remaining := app.DefaultCatalogLimits().MaxSnapshotBytes
@@ -401,7 +401,7 @@ func operatorSourceManifests(ctx context.Context, raw *readRoot, scope knowl.Sco
 		if manifest.Scope != string(scope) {
 			return nil
 		}
-		source, acceptedErr := manifest.accepted()
+		source, acceptedErr := workspace.acceptedManifest(manifest)
 		if acceptedErr != nil || !validSourceManifest(manifest) || source.ManifestRef != workspaceRawDir+"/"+relative {
 			return app.ErrOperatorWorkspaceUnavailable
 		}
