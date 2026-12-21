@@ -52,6 +52,7 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if err != nil {
 		t.Fatal(err)
 	}
+	interruptTransfers(t, h, workspace, []knowl.SourceOwner{first, second})
 	workspace.blocked = second
 	results, err := coordinator.Advance(ctx)
 	if err != nil || len(results) != 2 || results[0].Reserved != 1 || results[1].BlockerCode != app.SourceLifecycleUnownedCode {
