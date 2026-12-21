@@ -12,6 +12,7 @@ import (
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/operationlist"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/operationpayload"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	"github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -113,24 +114,23 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return app.OperationReservation{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var existingScope, existingKind, existingPayload string
-	err = store.db.QueryRowContext(ctx, `SELECT scope, work_kind, execution_payload FROM knowl_operations WHERE operation_id = ?`, id).
+	err = tx.QueryRowContext(ctx, `SELECT scope, work_kind, execution_payload FROM knowl_operations WHERE operation_id = ?`, id).
 		Scan(&existingScope, &existingKind, &existingPayload)
 	if err == nil {
 		if existingScope != string(identity.Scope) || existingKind != string(identity.Kind) || existingPayload != payload {
 			return app.OperationReservation{}, ErrConflict
 		}
-		if descriptor.Kind == knowl.WorkSourceRetirementPage {
-			_, err = store.db.ExecContext(ctx, `
-				INSERT INTO knowl_retirement_operation_owners (
-					operation_id, scope, source_adapter, source_id, retirement_generation, page_id
-				) VALUES (?, ?, ?, ?, ?, ?)
-				ON CONFLICT(operation_id, source_adapter, source_id) DO NOTHING`,
-				id, identity.Scope, descriptor.RetirementPage.Owner.Adapter, descriptor.RetirementPage.Owner.SourceID,
-				descriptor.RetirementPage.RetirementGeneration, descriptor.RetirementPage.PageID)
-			if err != nil {
-				return app.OperationReservation{}, fmt.Errorf("associate replayed retirement operation: %w", err)
-			}
+		if err := supersession.Associate(ctx, tx, identity.Scope, descriptor, scanExecution); err != nil {
+			return app.OperationReservation{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return app.OperationReservation{}, err
 		}
 		operation, readErr := store.Operation(ctx, identity.Scope, id)
 		if readErr != nil {
@@ -150,8 +150,11 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 		sourceID = string(descriptor.RetirementPage.Owner.SourceID)
 		sourceVersion = string(descriptor.RetirementPage.PageID)
 		sourceDigest = descriptor.RetirementPage.RetirementGeneration
+		if descriptor.RetirementPage.Transfer != nil {
+			sourceVersion = string(id)
+		}
 	}
-	_, err = store.db.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO knowl_operations (
 			operation_id, scope, source_adapter, source_id, source_version, source_digest,
 			schema_digest, status, created_at, updated_at, accepted_media_type,
@@ -163,17 +166,11 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 	if err != nil {
 		return app.OperationReservation{}, fmt.Errorf("reserve generic operation: %w", err)
 	}
-	if descriptor.Kind == knowl.WorkSourceRetirementPage {
-		_, err = store.db.ExecContext(ctx, `
-			INSERT INTO knowl_retirement_operation_owners (
-				operation_id, scope, source_adapter, source_id, retirement_generation, page_id
-			) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT(operation_id, source_adapter, source_id) DO NOTHING`,
-			id, identity.Scope, descriptor.RetirementPage.Owner.Adapter, descriptor.RetirementPage.Owner.SourceID,
-			descriptor.RetirementPage.RetirementGeneration, descriptor.RetirementPage.PageID)
-		if err != nil {
-			return app.OperationReservation{}, fmt.Errorf("associate reserved retirement operation: %w", err)
-		}
+	if err := supersession.Associate(ctx, tx, identity.Scope, descriptor, scanExecution); err != nil {
+		return app.OperationReservation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return app.OperationReservation{}, err
 	}
 	operation, readErr := store.Operation(ctx, identity.Scope, id)
 	return app.OperationReservation{Operation: operation, Descriptor: descriptor, New: true}, readErr

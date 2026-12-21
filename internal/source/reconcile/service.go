@@ -248,6 +248,15 @@ func (service *Service) checkOwner(ctx context.Context, scope knowl.ScopeRef, so
 	if err != nil {
 		return err
 	}
+	if current.State == knowl.SourceLifecycleRetiring || current.State == knowl.SourceLifecycleDeleted {
+		protected, err := service.sourceLifecycle.SourceProtected(ctx, scope, owner)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return ErrSourceSuperseded
+		}
+	}
 	if current.State == knowl.SourceLifecycleSuperseded {
 		return ErrSourceSuperseded
 	}

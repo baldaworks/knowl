@@ -209,7 +209,7 @@ func ValidateOperationDescriptor(identity knowl.OperationIdentity, descriptor kn
 		if descriptor.Source != (knowl.AcceptedSource{}) || descriptor.Hierarchy != nil || descriptor.RetirementPage == nil ||
 			descriptor.RetirementPage.PageID != knowl.PageID(identity.Subject) ||
 			descriptor.RetirementPage.RetirementGeneration != identity.Revision || identity.Digest != identity.Revision ||
-			ValidateSourceOwner(descriptor.RetirementPage.Owner) != nil {
+			!validRetirementPageDescriptor(*descriptor.RetirementPage) {
 			return ErrExecutionDescriptorUnavailable
 		}
 	case knowl.WorkSourceMaintenance:
@@ -275,6 +275,17 @@ func validateOperationIdentity(identity knowl.OperationIdentity) error {
 }
 
 func validRetirementPageDescriptor(descriptor knowl.RetirementPageExecutionDescriptor) bool {
+	if descriptor.Transfer != nil {
+		owners := descriptor.Transfer.Owners
+		if len(owners) == 0 || len(owners) > maxDesiredSourceOwners || owners[0] != descriptor.Owner {
+			return false
+		}
+		for i, owner := range owners {
+			if ValidateSourceOwner(owner) != nil || i > 0 && !sourceOwnerLess(owners[i-1], owner) {
+				return false
+			}
+		}
+	}
 	return validRetirementPageID(descriptor.PageID) && validExecutionDigest(descriptor.RetirementGeneration) &&
 		ValidateSourceOwner(descriptor.Owner) == nil
 }

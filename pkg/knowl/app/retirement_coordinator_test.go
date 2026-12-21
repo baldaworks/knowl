@@ -117,11 +117,15 @@ func (store *retirementCoordinatorLifecycleStore) replaceState() {
 }
 
 type retirementCoordinatorPager struct {
-	pages map[app.CanonicalProvenanceCursor][]app.CanonicalProvenancePage
-	calls []app.CanonicalProvenanceCursor
+	failure error
+	pages   map[app.CanonicalProvenanceCursor][]app.CanonicalProvenancePage
+	calls   []app.CanonicalProvenanceCursor
 }
 
 func (pager *retirementCoordinatorPager) PageProvenance(_ context.Context, _ knowl.ScopeRef, _ knowl.SourceOwner, cursor app.CanonicalProvenanceCursor, _ app.CanonicalProvenanceLimits) (app.CanonicalProvenancePage, error) {
+	if pager.failure != nil {
+		return app.CanonicalProvenancePage{}, pager.failure
+	}
 	pager.calls = append(pager.calls, cursor)
 	pages := pager.pages[cursor]
 	if len(pages) == 0 {
@@ -441,5 +445,32 @@ func TestRetirementCoordinatorLeavesProtectedSharedPage(t *testing.T) {
 	result, err := fixture.coordinator().AdvanceOwner(t.Context(), retirementCoordinatorOwner)
 	if err != nil || result.Reserved != 1 || !slices.Equal(fixture.reserver.ids, []knowl.PageID{retirementCoordinatorPageB}) || fixture.lifecycle.state.ScanRoundMatches != 2 {
 		t.Fatalf("shared page: %#v reservations=%v err=%v", result, fixture.reserver.ids, err)
+	}
+}
+
+func TestRetirementCoordinatorIsolatesProvenanceFailures(t *testing.T) {
+	blocked := newRetirementCoordinatorFixture()
+	blocked.pager.failure = &app.CanonicalProvenanceFailure{Code: app.CanonicalProvenanceCodeRefUnowned, Cause: app.ErrSourceLifecycleUnowned}
+	healthy := newRetirementCoordinatorFixture()
+	healthy.lifecycle.state.Scope = "other-retirement-scope"
+	healthy.lifecycle.replaceState()
+	healthy.pager.pages[""] = []app.CanonicalProvenancePage{{NextCursor: "scope-progress", Items: []app.CanonicalPageProvenance{{ID: retirementCoordinatorPageA}}}}
+	for _, fixture := range []*retirementCoordinatorFixture{blocked, healthy} {
+		results, err := fixture.coordinator().Advance(t.Context())
+		if err != nil || len(results) != 1 {
+			t.Fatalf("scope discovery: %+v %v", results, err)
+		}
+		if fixture == blocked && results[0].BlockerCode != app.CanonicalProvenanceCodeRefUnowned {
+			t.Fatalf("missing blocker: %+v", results)
+		}
+	}
+	if len(blocked.lifecycle.updates) != 0 || len(healthy.reserver.ids) != 1 {
+		t.Fatal("incorrect scope progress")
+	}
+	for _, failure := range []error{context.Canceled, errors.New("reader unavailable")} {
+		blocked.pager.failure = failure
+		if _, err := blocked.coordinator().Advance(t.Context()); !errors.Is(err, failure) {
+			t.Fatalf("lost infrastructure error: %v", err)
+		}
 	}
 }

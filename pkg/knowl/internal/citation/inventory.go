@@ -8,12 +8,12 @@ import (
 )
 
 type Version struct {
-	Scope                                          knowl.ScopeRef
-	Predecessor, Successor                         knowl.SourceOwner
-	BindingGeneration, AuthorityEpoch              uint64
-	AuthorityGeneration, ConfigDigest              string
-	AcceptedRun, CurrentRun                        knowl.SyncRunID
-	ContentGeneration, CandidateDigest, Checkpoint string
+	Scope                                                       knowl.ScopeRef
+	Predecessor, Successor                                      knowl.SourceOwner
+	BindingGeneration, AuthorityEpoch                           uint64
+	AuthorityGeneration, ConfigDigest                           string
+	AcceptedRun, CurrentRun                                     knowl.SyncRunID
+	ContentGeneration, CandidateDigest, Checkpoint, HeadsDigest string
 }
 
 type Inventory struct {

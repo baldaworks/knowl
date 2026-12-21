@@ -654,7 +654,18 @@ handoff. The successor run and the predecessor’s `superseded` state are
 recorded together. Scheduled sync stops for that owner. Existing pages remain
 searchable and may retain their own citations. Copying a citation to another
 page or restoring a removed citation fails validation. Removing the declaration
-after activation preserves the binding and keeps the predecessor protected.
+before activation cancels the pending handoff. Removing it after activation
+pauses work across restarts and keeps the predecessor protected. Restore the
+same declaration to resume after inventory verification. Existing results
+and historical evidence remain available.
+
+Discovery runs in bounded windows. A page shared by several predecessors
+gets one reservation per page revision and verified set of owners. An expired
+claim can be reclaimed. Reserved pages wait for transfer publication and
+cannot enter ordinary retirement. A predecessor moves from `superseded` to
+`retiring` and then to `deleted` only after a separate full scan at each
+step finds no references and outstanding publishers have drained. A completed
+binding remains terminal if the declaration changes.
 Restore a matching pre-upgrade backup and binary to roll back an activated
 handoff.
 

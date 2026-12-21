@@ -87,7 +87,7 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	for _, item := range normalized.Desired {
 		desired[item.Owner] = item
 	}
-	changed, err := supersession.Reconcile(ctx, tx, normalized, authority.Epoch)
+	started, changed, err := supersession.Reconcile(ctx, tx, normalized, authority.Epoch)
 	if err != nil {
 		return err
 	}
@@ -108,6 +108,12 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	if !authority.UpdatedAt.IsZero() && normalized.UpdatedAt.Before(authority.UpdatedAt) {
 		return app.ErrSourceLifecycleConflict
 	}
+	if len(started) > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET scan_cursor='', scan_round_matches=0,scan_complete=FALSE,blocker_code=''
+ WHERE scope=$1 AND state IN ('superseded','retiring') AND EXISTS(SELECT 1 FROM knowl_source_supersession b WHERE b.scope=knowl_source_lifecycle.scope AND b.predecessor_adapter=knowl_source_lifecycle.adapter AND b.predecessor_id=knowl_source_lifecycle.source_id AND b.phase='superseded')`, normalized.Scope); err != nil {
+			return err
+		}
+	}
 	nextEpoch := authority.Epoch + 1
 	updatedAt := formatTime(normalized.UpdatedAt)
 	existingByOwner := make(map[knowl.SourceOwner]knowl.SourceLifecycle, len(existing))
@@ -117,7 +123,7 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	additionCount := 0
 	for _, item := range normalized.Desired {
 		current, exists := existingByOwner[item.Owner]
-		if !exists || (current.State != knowl.SourceLifecycleActive && current.State != knowl.SourceLifecycleSuperseded) {
+		if _, protected := started[item.Owner]; !protected && (!exists || current.State != knowl.SourceLifecycleActive) {
 			additionCount++
 		}
 	}
@@ -125,7 +131,8 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 		item, wanted := desired[current.Owner]
 		delete(desired, current.Owner)
 		// A configured predecessor stays superseded. Keep its original evidence separate from the current configuration.
-		if wanted && current.State != knowl.SourceLifecycleSuperseded {
+		_, transferred := started[current.Owner]
+		if wanted && !transferred {
 			if current.State == knowl.SourceLifecycleActive && current.ConfigDigest == item.ConfigDigest {
 				next := current
 				next.AuthorityGeneration, next.AuthorityEpoch, next.UpdatedAt = normalized.AuthorityGeneration, nextEpoch, normalized.UpdatedAt
@@ -569,4 +576,16 @@ func (store *Store) SourceProtected(ctx context.Context, scope knowl.ScopeRef, o
 
 func (store *Store) SuccessorInventory(ctx context.Context, scope knowl.ScopeRef, old knowl.SourceOwner) (citation.Inventory, error) {
 	return supersession.Read(ctx, store.db, scope, old, scanExecution)
+}
+
+func (store *Store) SaveTransferProgress(ctx context.Context, before knowl.SourceLifecycle, version citation.Version, cursor string, matches int64, complete bool) error {
+	now := time.Now().UTC()
+	if now.Before(before.UpdatedAt) {
+		now = before.UpdatedAt
+	}
+	return supersession.Progress(ctx, store.db, scanExecution, before, version, cursor, matches, complete, formatTime(now))
+}
+
+func (store *Store) FenceTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, stale bool) error {
+	return supersession.Fence(ctx, store.db, scanExecution, claim, versions, stale, false)
 }

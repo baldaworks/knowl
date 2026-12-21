@@ -45,6 +45,10 @@ func Select(ctx context.Context, db Queryer, query string, args []any, limit int
 				_ = rows.Close()
 				return nil, fmt.Errorf("read ready descriptor: %w", scanErr)
 			}
+			// Transfer publication is not installed yet. Preserve the reservation without consuming retries.
+			if candidate.RetirementPage != nil && candidate.RetirementPage.Transfer != nil {
+				continue
+			}
 			ready = append(ready, candidate)
 			if len(ready) == limit {
 				break

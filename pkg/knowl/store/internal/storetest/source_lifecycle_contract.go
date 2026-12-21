@@ -788,7 +788,8 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 	const changedOwner = "reconfigured"
 	const removedOwner = "removed"
 	const exactCase = "exact"
-	for _, test := range []string{exactCase, "manifest", "missing", "generation", "binding removed and restored", activeOwner, changedOwner, removedOwner} {
+	const transferCase = "transfer"
+	for _, test := range []string{exactCase, transferCase, "manifest", "missing", "generation", "binding removed and restored", activeOwner, changedOwner, removedOwner} {
 		t.Run(test, func(t *testing.T) {
 			ctx := t.Context()
 			scope := knowl.ScopeRef(string(h.Scope) + "_handoff_" + test)
@@ -797,8 +798,16 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			old := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "old"}
 			next := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: run.SourceID}
 			initial := app.DesiredSourceOwner{Owner: old, ConfigDigest: run.ConfigDigest}
-			a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: []app.DesiredSourceOwner{initial}, UpdatedAt: at})
+			second := knowl.SourceOwner{Adapter: old.Adapter, SourceID: "second-transfer-owner"}
+			start := []app.DesiredSourceOwner{initial}
+			if test == transferCase {
+				start = append(start, app.DesiredSourceOwner{Owner: second, ConfigDigest: run.ConfigDigest})
+			}
+			a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: start, UpdatedAt: at})
 			desired := []app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest, Supersedes: []knowl.SourceOwner{old}}}
+			if test == transferCase {
+				desired[0].Supersedes = append(desired[0].Supersedes, second)
+			}
 			configured := test == activeOwner || test == changedOwner || test == removedOwner
 			if configured {
 				desired = append(desired, initial)
@@ -837,6 +846,10 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				reconcile(desired)
 			}
 			finishContractRun(t, ctx, h.Legacy, run, d, "projected", at.Add(6*time.Second))
+			if test == transferCase {
+				checkTransfer(t, h, schema, old, second, desired, d)
+				return
+			}
 			if test == exactCase {
 				prepared, err := h.Legacy.PreparedSync(ctx, scope, run.ID)
 				if err != nil {
@@ -899,6 +912,21 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				}
 			}
 			if test == activeOwner {
+				at = at.Add(time.Minute)
+				paused := append([]app.DesiredSourceOwner(nil), desired...)
+				paused[0].Supersedes = nil
+				reconcile(paused)
+				reconcile(paused)
+				requireBlockedInventory(t, h.OpenPeer(t).(citation.Reader), scope, old)
+				if err := h.CheckVersion(ctx, inventory.Version); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+					t.Fatalf("paused version: %v", err)
+				}
+				reconcile(desired)
+				restored, err := reader.SuccessorInventory(ctx, scope, old)
+				if err != nil || restored.Version.BindingGeneration != inventory.Version.BindingGeneration || restored.Version.AuthorityEpoch <= inventory.Version.AuthorityEpoch || restored.Version.AcceptedRun != run.ID {
+					t.Fatalf("restore: %v %v", restored.Version, err)
+				}
+
 				at = at.Add(time.Minute)
 				other := app.DesiredSourceOwner{Owner: knowl.SourceOwner{Adapter: next.Adapter, SourceID: "unrelated"}, ConfigDigest: run.ConfigDigest}
 				reconcile(append(desired, other))

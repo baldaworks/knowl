@@ -22,6 +22,7 @@ import (
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/pressly/goose/v3"
 )
 
@@ -341,6 +342,7 @@ func runSourceLifecyclePostgres(t *testing.T, dsn string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	t.Run("transfer-key-conflict", func(t *testing.T) { testTransferKeyConflict(t, store) })
 	t.Run("writer-lock-cancellation", func(t *testing.T) {
 		testPostgresSourceLifecycleMutationLockCancellation(t, store)
 	})
@@ -679,4 +681,31 @@ func TestPostgresSyncRetention(t *testing.T) {
 	storetest.CheckRetention(t, s.db, s)
 	storetest.CheckRetentionGrowth(t, s.db, s)
 	storetest.CheckRetentionBounds(t, s.db, s)
+}
+
+// A source operation can occupy the secondary key without sharing the
+// transfer operation ID. The original PostgreSQL error must remain visible.
+func testTransferKeyConflict(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := t.Context()
+	key, meta := storetest.Fixture("transfer-collision", "original", time.Now())
+	owner := knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "collision-owner"}
+	identity := app.RetirementPageOperationIdentity(key.Scope, meta.Schema.Digest, "conflict-page")
+	id, err := app.OperationIDForIdentity(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Version.Version = string(id)
+	key.Source = knowl.SourceRef{Adapter: string(owner.Adapter), ID: string(owner.SourceID)}
+	if _, err := store.Reserve(ctx, key, knowl.OperationMeta{Key: key}); err != nil {
+		t.Fatal(err)
+	}
+	descriptor := knowl.ExecutionDescriptor{Kind: identity.Kind, OperationID: id, Schema: meta.Schema, RetirementPage: &knowl.RetirementPageExecutionDescriptor{
+		PageID: knowl.PageID(identity.Subject), Owner: owner, RetirementGeneration: identity.Revision, Transfer: &knowl.TransferPage{Owners: []knowl.SourceOwner{owner}},
+	}}
+	_, err = store.ReserveOperation(ctx, identity, descriptor)
+	var collision *pgconn.PgError
+	if !errors.As(err, &collision) || collision.Code != "23505" || collision.ConstraintName != "knowl_operations_source_generation_key" {
+		t.Fatalf("unexpected secondary conflict: %v", err)
+	}
 }

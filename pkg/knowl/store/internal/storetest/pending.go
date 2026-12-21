@@ -15,7 +15,7 @@ func PendingBinding(t *testing.T, db *sql.DB, upgrade func()) {
 	}
 	upgrade()
 	var count int
-	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM knowl_source_supersession WHERE scope='test' AND predecessor_adapter='git' AND predecessor_id='old' AND successor_adapter='git' AND successor_id='new' AND phase='pending' AND generation=7 AND accepted_run_id IS NULL`).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM knowl_source_supersession WHERE scope='test' AND predecessor_adapter='git' AND predecessor_id='old' AND successor_adapter='git' AND successor_id='new' AND phase='pending' AND generation=7 AND accepted_run_id IS NULL AND NOT paused`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("pending binding count=%d err=%v", count, err)
 	}
 }

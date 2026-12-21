@@ -13,6 +13,7 @@ import (
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/operationlist"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/operationpayload"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	"github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -123,6 +124,11 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return app.OperationReservation{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UTC()
 	sourceAdapter, sourceID, sourceVersion, sourceDigest := "", "", string(id), ""
 	if descriptor.Kind == knowl.WorkSourceRetirementPage {
@@ -130,8 +136,16 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 		sourceID = string(descriptor.RetirementPage.Owner.SourceID)
 		sourceVersion = string(descriptor.RetirementPage.PageID)
 		sourceDigest = descriptor.RetirementPage.RetirementGeneration
+		if descriptor.RetirementPage.Transfer != nil {
+			// Concurrent inserts can hit the source generation key before the
+			// operation ID arbiter. Serialize only replays of this transfer.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('knowl:transfer:' || $1,0))`, id); err != nil {
+				return app.OperationReservation{}, fmt.Errorf("lock transfer reservation: %w", err)
+			}
+			sourceVersion = string(id)
+		}
 	}
-	result, err := store.db.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO knowl_operations (
 			operation_id, scope, source_adapter, source_id, source_version, source_digest,
 			schema_digest, status, created_at, updated_at, accepted_media_type,
@@ -149,24 +163,18 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 		return app.OperationReservation{}, fmt.Errorf("inspect generic reservation: %w", err)
 	}
 	var existingScope, existingKind, existingPayload string
-	if err := store.db.QueryRowContext(ctx, `SELECT scope, work_kind, execution_payload FROM knowl_operations WHERE operation_id = $1`, id).
+	if err := tx.QueryRowContext(ctx, `SELECT scope, work_kind, execution_payload FROM knowl_operations WHERE operation_id = $1`, id).
 		Scan(&existingScope, &existingKind, &existingPayload); err != nil {
 		return app.OperationReservation{}, fmt.Errorf("inspect generic operation: %w", err)
 	}
 	if existingScope != string(identity.Scope) || existingKind != string(identity.Kind) || existingPayload != payload {
 		return app.OperationReservation{}, ErrConflict
 	}
-	if descriptor.Kind == knowl.WorkSourceRetirementPage {
-		_, err = store.db.ExecContext(ctx, `
-			INSERT INTO knowl_retirement_operation_owners (
-				operation_id, scope, source_adapter, source_id, retirement_generation, page_id
-			) VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT(operation_id, source_adapter, source_id) DO NOTHING`,
-			id, identity.Scope, descriptor.RetirementPage.Owner.Adapter, descriptor.RetirementPage.Owner.SourceID,
-			descriptor.RetirementPage.RetirementGeneration, descriptor.RetirementPage.PageID)
-		if err != nil {
-			return app.OperationReservation{}, fmt.Errorf("associate reserved retirement operation: %w", err)
-		}
+	if err := supersession.Associate(ctx, tx, identity.Scope, descriptor, scanExecution); err != nil {
+		return app.OperationReservation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return app.OperationReservation{}, err
 	}
 	operation, readErr := store.Operation(ctx, identity.Scope, id)
 	if readErr != nil {

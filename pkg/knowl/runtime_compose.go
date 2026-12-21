@@ -646,6 +646,7 @@ func hostHierarchyOptions(config Config) app.HierarchyOptions {
 func hostRetirementPageOptions(config Config) app.RetirementPageOptions {
 	ingest := hostIngestOptions(config)
 	return app.RetirementPageOptions{
+		ApplyCoordinator: ingest.ApplyCoordinator,
 		Planner: app.RetirementPlannerOptions{
 			InputLimits: ingest.InputLimits, CatalogLimits: ingest.CatalogLimits,
 			PlanLimits: ingest.PlanLimits, ReadLimits: ingest.ReadLimits,

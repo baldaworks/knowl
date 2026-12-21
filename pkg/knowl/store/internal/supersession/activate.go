@@ -2,7 +2,9 @@ package supersession
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 
@@ -23,6 +25,20 @@ func Capture(ctx context.Context, tx *sql.Tx, r app.BeginSyncRequest) error {
  ON l.scope=b.scope AND l.adapter=b.successor_adapter AND l.source_id=b.successor_id
  WHERE b.scope=$1 AND b.successor_adapter=$2 AND b.successor_id=$3 AND b.phase='pending' AND l.state='active' AND l.config_digest=$4 LIMIT 1),0) WHERE run_id=$5`,
 		r.Run.Scope, owner.Adapter, owner.SourceID, r.Run.ConfigDigest, r.Run.ID)
+	return err
+}
+
+// InvalidateChanged resets discovery for a changed live head. SQLite
+// stages JSON as bytes and publishes it as text, so compare text on both sides.
+func InvalidateChanged(ctx context.Context, tx *sql.Tx, run knowl.SyncRun) error {
+	_, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET scan_cursor='',scan_complete=FALSE,scan_round_matches=0
+ WHERE scope=$1 AND state IN ('superseded','retiring') AND EXISTS(
+ SELECT 1 FROM knowl_source_supersession b WHERE b.scope=knowl_source_lifecycle.scope
+ AND b.predecessor_adapter=knowl_source_lifecycle.adapter AND b.predecessor_id=knowl_source_lifecycle.source_id
+ AND b.phase='superseded' AND b.successor_id=$2)
+ AND EXISTS(SELECT 1 FROM knowl_sync_candidates c LEFT JOIN knowl_source_documents d
+ ON d.scope=$1 AND d.source_id=$2 AND d.document_id=c.document_id
+ WHERE c.run_id=$3 AND (d.document_id IS NULL OR d.deleted<>(c.action='tombstone') OR d.accepted_source<>CAST(c.accepted_source AS TEXT)))`, run.Scope, run.SourceID, run.ID)
 	return err
 }
 
@@ -133,11 +149,11 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
  AND r.status='succeeded' AND r.complete_scan AND r.failed=0 AND r.failure_class='' AND r.config_digest=l.config_digest
  AND r.checkpoint=s.checkpoint AND r.checkpoint<>'' AND length(r.candidate_digest)=64 AND r.content_generation<>''`
 	const pending = ` AND b.phase='pending' AND l.authority_epoch=r.handoff_epoch AND b.generation<=r.handoff_epoch`
-	const active = ` AND b.phase='superseded' AND b.accepted_run_id<>'' AND b.generation<=l.authority_epoch
+	const active = ` AND NOT b.paused AND b.phase='superseded' AND b.accepted_run_id<>'' AND b.generation<=l.authority_epoch
  AND EXISTS (SELECT 1 FROM knowl_sync_runs accepted WHERE accepted.scope=b.scope AND accepted.source_id=b.successor_id AND accepted.run_id=b.accepted_run_id
  AND accepted.handoff_epoch>=b.generation AND accepted.handoff_epoch<=l.authority_epoch AND accepted.status='succeeded' AND accepted.complete_scan)
  AND EXISTS (SELECT 1 FROM knowl_source_lifecycle p JOIN knowl_source_lifecycle_authority a ON a.scope=p.scope
- WHERE p.scope=b.scope AND p.adapter=b.predecessor_adapter AND p.source_id=b.predecessor_id AND p.state='superseded'
+ WHERE p.scope=b.scope AND p.adapter=b.predecessor_adapter AND p.source_id=b.predecessor_id AND p.state IN ('superseded','retiring')
  AND a.epoch=l.authority_epoch AND a.generation=l.authority_generation AND p.authority_epoch=a.epoch AND p.authority_generation=a.generation)`
 	query := current + active
 	if activating {
@@ -163,6 +179,14 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
 	if err != nil || !ok {
 		return citation.Inventory{}, err
 	}
+	if !activating {
+		raw, err := json.Marshal(result.Heads)
+		if err != nil {
+			return citation.Inventory{}, err
+		}
+		digest := sha256.Sum256(raw)
+		result.Version.HeadsDigest = hex.EncodeToString(digest[:])
+	}
 	return result, nil
 }
 
@@ -170,7 +194,7 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
 // The generation bound to this document identifies its durable reservation.
 func exactInventory(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, next knowl.SourceOwner, id knowl.SyncRunID, expected int64, scan readywork.Scan, heads *[]knowl.AcceptedSource) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT d.document_id,d.revision,d.accepted_source,d.maintenance_revision,d.maintenance_operation_id,d.maintenance_generation,d.last_seen_run_id
- FROM knowl_source_documents d WHERE d.scope=$1 AND d.source_id=$2 AND NOT d.deleted`, scope, next.SourceID)
+ FROM knowl_source_documents d WHERE d.scope=$1 AND d.source_id=$2 AND NOT d.deleted ORDER BY d.document_id`, scope, next.SourceID)
 	if err != nil {
 		return false, err
 	}
