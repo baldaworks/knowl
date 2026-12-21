@@ -854,6 +854,26 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			if (got.State == knowl.SourceLifecycleSuperseded) != (test == exactCase || test == activeOwner) || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
 				t.Fatalf("unexpected activation %v", got.State)
 			}
+			if test == activeOwner {
+				at = at.Add(time.Minute)
+				other := app.DesiredSourceOwner{Owner: knowl.SourceOwner{Adapter: next.Adapter, SourceID: "unrelated"}, ConfigDigest: run.ConfigDigest}
+				reconcile(append(desired, other))
+				if requireLifecycle(t, ctx, h.Store, scope, other.Owner).State != knowl.SourceLifecycleActive {
+					t.Fatal("unrelated owner not active")
+				}
+				reconcile(desired)
+				if requireLifecycle(t, ctx, h.Store, scope, other.Owner).ReplacementPending != 0 {
+					t.Fatal("superseded predecessor counted as a replacement")
+				}
+				peer := h.OpenPeer(t)
+				got.AuthorityGeneration, got.AuthorityEpoch, got.UpdatedAt = a.Generation, a.Epoch, a.UpdatedAt
+				if requireLifecycle(t, ctx, peer, scope, old) != got {
+					t.Fatal("unrelated reconciliation changed handoff")
+				}
+				if protected, err := peer.SourceProtected(ctx, scope, old); err != nil || !protected {
+					t.Fatalf("lost predecessor protection: %v", err)
+				}
+			}
 		})
 	}
 }

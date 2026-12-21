@@ -116,17 +116,15 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	additionCount := 0
 	for _, item := range normalized.Desired {
 		current, exists := existingByOwner[item.Owner]
-		if !exists || current.State != knowl.SourceLifecycleActive {
+		if !exists || (current.State != knowl.SourceLifecycleActive && current.State != knowl.SourceLifecycleSuperseded) {
 			additionCount++
 		}
 	}
 	for _, current := range existing {
 		item, wanted := desired[current.Owner]
-		if wanted && current.State == knowl.SourceLifecycleSuperseded {
-			return app.ErrSourceLifecycleConflict
-		}
-		if wanted {
-			delete(desired, current.Owner)
+		delete(desired, current.Owner)
+		// A configured predecessor stays superseded. Only refresh its authority below.
+		if wanted && current.State != knowl.SourceLifecycleSuperseded {
 			if current.State == knowl.SourceLifecycleActive && current.ConfigDigest == item.ConfigDigest {
 				next := current
 				next.AuthorityGeneration, next.AuthorityEpoch, next.UpdatedAt = normalized.AuthorityGeneration, nextEpoch, normalized.UpdatedAt
