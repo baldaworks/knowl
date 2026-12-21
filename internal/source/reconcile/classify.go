@@ -6,9 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"mime"
+
 	"sort"
-	"strings"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -293,7 +292,7 @@ func (service *Service) candidateFromAccepted(ctx context.Context, source knowl.
 		state.MaintenanceGeneration = previous.MaintenanceGeneration
 		state.CreatedAt = previous.CreatedAt
 	}
-	textual, err := textualMediaType(accepted.MediaType)
+	textual, err := app.TextualMediaType(accepted.MediaType)
 	if err != nil {
 		return app.PreparedDocumentState{}, false, false, failStage(classRaw, err)
 	}
@@ -363,14 +362,6 @@ const (
 	maintenanceTriggerPolicy    = "policy"
 	maintenanceTriggerUnchanged = "unchanged"
 )
-
-func textualMediaType(value string) (bool, error) {
-	mediaType, _, err := mime.ParseMediaType(value)
-	if err != nil {
-		return false, app.ErrSourceInvalid
-	}
-	return strings.HasPrefix(strings.ToLower(mediaType), "text/"), nil
-}
 
 // scanCheckpoint derives a deterministic bounded scan identity.
 func scanCheckpoint(refs []knowl.DocumentRef) string {

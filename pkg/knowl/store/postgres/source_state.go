@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/syncretention"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
@@ -85,6 +86,9 @@ func (store *Store) BeginSync(ctx context.Context, request app.BeginSyncRequest)
 		request.Run.FailureClass, request.Run.ContentGeneration, request.Run.Checkpoint, formatTime(started), formatTime(now), optionalTime(request.Run.CompletedAt))
 	if err != nil {
 		return knowl.SyncRun{}, false, fmt.Errorf("insert sync run: %w", err)
+	}
+	if err := supersession.Capture(ctx, tx, request); err != nil {
+		return knowl.SyncRun{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return knowl.SyncRun{}, false, fmt.Errorf("commit source sync begin: %w", err)
@@ -422,10 +426,21 @@ func (store *Store) FinalizeSync(ctx context.Context, finalization app.SyncFinal
 		return knowl.SyncRun{}, app.ErrSyncConflict
 	}
 	if run.Status == knowl.SyncStatusSucceeded {
-		return run, nil
+		if err := supersession.Finalize(ctx, tx, run.Scope, run.ID, scanExecution); err != nil {
+			return knowl.SyncRun{}, err
+		}
+		return run, tx.Commit()
 	}
 	if run.Status != knowl.SyncStatusProjected {
 		return knowl.SyncRun{}, app.ErrSyncStateTransition
+	}
+	// Bind the final inventory to the exact prepared candidates, even on recovery.
+	canonical, err := storedPreparedDigestTx(ctx, tx, run)
+	if err != nil {
+		return knowl.SyncRun{}, err
+	}
+	if canonical != storedDigest {
+		return knowl.SyncRun{}, app.ErrSyncConflict
 	}
 	rows, err := sourceQuery(ctx, tx, `SELECT document_id, action, revision, accepted_source, maintenance_revision, maintenance_operation_id, maintenance_generation, mirror_path, mirror_digest, last_seen_run_id, deleted_at FROM knowl_sync_candidates WHERE run_id = ? ORDER BY document_id`, finalization.RunID)
 	if err != nil {
@@ -465,6 +480,9 @@ func (store *Store) FinalizeSync(ctx context.Context, finalization app.SyncFinal
 	_, err = sourceExec(ctx, tx, `UPDATE knowl_sync_runs SET status = ?, completed_at = ?, updated_at = ? WHERE run_id = ?`, knowl.SyncStatusSucceeded, formatTime(now), formatTime(now), finalization.RunID)
 	if err != nil {
 		return knowl.SyncRun{}, fmt.Errorf("finalize sync run: %w", err)
+	}
+	if err := supersession.Finalize(ctx, tx, run.Scope, run.ID, scanExecution); err != nil {
+		return knowl.SyncRun{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return knowl.SyncRun{}, fmt.Errorf("commit sync finalize: %w", err)

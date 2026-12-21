@@ -2,6 +2,8 @@ package storetest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -29,6 +31,7 @@ type SourceLifecycleHarness struct {
 
 // RunSourceLifecycleContract verifies the backend-neutral exact-owner state machine.
 func RunSourceLifecycleContract(t *testing.T, harness SourceLifecycleHarness) {
+	t.Run("handoff", func(t *testing.T) { checkHandoff(t, harness) })
 	t.Run("pending protection", func(t *testing.T) { checkPendingProtection(t, harness) })
 	t.Helper()
 	ctx := context.Background()
@@ -773,5 +776,62 @@ func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
 	verify(false)
 	if canceled.Epoch != pending.Epoch+1 {
 		t.Fatal("cancel did not advance epoch")
+	}
+}
+
+func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
+	for _, test := range []string{"exact", "manifest", "missing", "generation", "stale", "active"} {
+		t.Run(test, func(t *testing.T) {
+			ctx := t.Context()
+			scope := knowl.ScopeRef(string(h.Scope) + "_handoff_" + test)
+			at := time.Unix(1850000000, 0).UTC()
+			run := newContractRun(scope, "successor", knowl.SyncRunID("verification-"+test), at.Add(5*time.Second))
+			old := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "old"}
+			next := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: run.SourceID}
+			initial := app.DesiredSourceOwner{Owner: old, ConfigDigest: run.ConfigDigest}
+			a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: []app.DesiredSourceOwner{initial}, UpdatedAt: at})
+			desired := []app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest, Supersedes: []knowl.SourceOwner{old}}}
+			if test == "active" {
+				desired = append(desired, initial)
+			}
+			reconcile := func(items []app.DesiredSourceOwner) {
+				a = reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: items, ExpectedAuthorityEpoch: a.Epoch, UpdatedAt: at.Add(time.Duration(a.Epoch) * time.Second)})
+			}
+			reconcile(desired)
+			if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: run, Type: knowl.SourceTypeFilesystem}); err != nil {
+				t.Fatal(err)
+			}
+			d := contractDocumentState(scope, run.SourceID, "doc.md", run.ID, "r1", at)
+			key := knowl.OperationKey{Scope: scope, Source: d.AcceptedSource.Source, Version: d.AcceptedSource.Version, MaintenanceGeneration: d.MaintenanceGeneration}
+			content := []byte("# Schema")
+			digest := sha256.Sum256(content)
+			schema := knowl.SchemaDocument{Scope: scope, Content: content, Version: "v1", Digest: hex.EncodeToString(digest[:])}
+			if test != "missing" {
+				reserved, err := h.Store.(recoveryOperationReserver).Reserve(ctx, key, knowl.OperationMeta{Key: key, MaintenanceGeneration: key.MaintenanceGeneration, AcceptedSource: d.AcceptedSource, Schema: schema, SchemaDigest: schema.Digest, CreatedAt: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.MaintenanceOperationID = reserved.ID
+				if err := h.Store.(interface {
+					Fail(context.Context, knowl.OperationID, knowl.Failure) error
+				}).Fail(ctx, reserved.ID, knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch test {
+			case "manifest":
+				d.AcceptedSource.ManifestRef = "raw/another.json"
+			case "generation":
+				d.MaintenanceGeneration = strings.Repeat("a", 64)
+			case "stale":
+				reconcile([]app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest}})
+				reconcile(desired)
+			}
+			finishContractRun(t, ctx, h.Legacy, run, d, "projected", at.Add(6*time.Second))
+			got := requireLifecycle(t, ctx, h.OpenPeer(t), scope, old)
+			if (got.State == knowl.SourceLifecycleSuperseded) != (test == "exact" || test == "active") || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
+				t.Fatalf("unexpected activation %v", got.State)
+			}
+		})
 	}
 }
