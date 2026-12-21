@@ -98,7 +98,11 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 		mixedBody = "Obsolete filesystem fact. [" + oldRef + "]\n\n" + incidentRetainedFacts
 	}
 	slices.Sort(refs)
-	writeRootCatalogTargets(t, content, "concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md")
+	targets := []string{"concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md"}
+	if mode == incidentPublishMode {
+		targets = append(targets, "concepts/edited.md", "concepts/paused.md")
+	}
+	writeRootCatalogTargets(t, content, targets...)
 	schema, err := content.Schema(ctx, testScope)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +111,10 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, mixedBody)},
 		{Path: "wiki/concepts/obsolete-filesystem.md", Content: incidentMarkdown("concepts/obsolete-filesystem", []string{oldRef}, "Obsolete filesystem fact.")},
 	}}
+	for _, target := range targets[2:] {
+		id := domain.PageID(strings.TrimSuffix(target, ".md"))
+		bootstrap.Edits = append(bootstrap.Edits, domain.FileEdit{Path: "wiki/" + target, Content: incidentMarkdown(id, []string{oldRef}, "Obsolete filesystem fact.")})
+	}
 	stage, err := content.Workspace.StagePlan(ctx, bootstrap)
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +243,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 			t.Fatal(err)
 		}
 		if mode == incidentPublishMode {
-			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1])
+			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired)
 			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)
