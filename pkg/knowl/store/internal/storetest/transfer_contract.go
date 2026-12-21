@@ -137,6 +137,73 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if requireLifecycle(t, ctx, h.Store, scope, first).ScanCursor != "" {
 		t.Fatal("rescan missing")
 	}
+	reserve := func() knowl.WorkClaim {
+		t.Helper()
+		if result, err := coordinator.AdvanceOwner(ctx, first); err != nil || result.Reserved != 1 {
+			t.Fatalf("next reservation %+v %v", result, err)
+		}
+		state := requireLifecycle(t, ctx, h.Store, scope, first)
+		rows, err := records.RetirementOperations(ctx, app.RetirementOperationReadRequest{Scope: scope, Owner: first, RetirementGeneration: state.RetirementGeneration, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows.Items {
+			if row.Operation.Status == knowl.StatusReceived {
+				current, err := ops.ClaimOperation(ctx, scope, row.Operation.ID, futureLease("resumed-claim"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return current
+			}
+		}
+		t.Fatal("no pending transfer")
+		return knowl.WorkClaim{}
+	}
+	changedRefs := reserve()
+	workspace.items[0].SourceRefs = []string{"a", "b"}
+	if err := pages.CheckTransferClaim(ctx, changedRefs); !errors.Is(err, app.ErrRetirementPageStale) {
+		t.Fatalf("reordered references: %v", err)
+	}
+	paused := reserve()
+	authority, err := h.Store.SourceLifecycleAuthority(ctx, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := append([]app.DesiredSourceOwner(nil), desired...)
+	withdrawn[0].Supersedes = nil
+	at := document.UpdatedAt.Add(2 * time.Minute)
+	authority = reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: withdrawn, ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: at})
+	if err := pages.CheckTransferClaim(ctx, paused); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("unverified reservation: %v", err)
+	}
+	repeat := newContractRun(scope, document.SourceID, "transfer-restore", at.Add(time.Second))
+	if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: repeat, Type: knowl.SourceTypeFilesystem}); err != nil {
+		t.Fatal(err)
+	}
+	reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: desired, ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: at.Add(2 * time.Second)})
+	if result, err := coordinator.AdvanceOwner(ctx, first); err != nil || result.Reserved != 0 || result.BlockerCode != app.CitationSourceAuthorityChangedCode {
+		t.Fatalf("early restore: %v %v", result, err)
+	}
+	document.LastSeenRunID = repeat.ID
+	finishContractRun(t, ctx, h.Legacy, repeat, document, "resumed", at.Add(3*time.Second))
+	if err := pages.CheckTransferClaim(ctx, paused); !errors.Is(err, app.ErrRetirementPageStale) {
+		t.Fatalf("stale authority: %v", err)
+	}
+	inventory := reserve()
+	changed := newContractRun(scope, document.SourceID, "transfer-change", at.Add(time.Minute))
+	if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: changed, Type: knowl.SourceTypeFilesystem}); err != nil {
+		t.Fatal(err)
+	}
+	document.LastSeenRunID = changed.ID
+	document.Deleted = true
+	document.DeletedAt = changed.StartedAt
+	finishContractRun(t, ctx, h.Legacy, changed, document, "new-inventory", changed.StartedAt.Add(time.Second))
+	if state := requireLifecycle(t, ctx, h.Store, scope, first); state.ScanCursor != "" {
+		t.Fatal("changed inventory retained cursor")
+	}
+	if err := pages.CheckTransferClaim(ctx, inventory); !errors.Is(err, app.ErrRetirementPageStale) {
+		t.Fatalf("changed inventory: %v", err)
+	}
 	workspace.items = nil
 	// Start a zero round. A concurrent publisher must invalidate the partial proof.
 	if _, err := coordinator.AdvanceOwner(ctx, first); err != nil {

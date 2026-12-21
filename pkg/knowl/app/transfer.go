@@ -188,7 +188,12 @@ func (s *RetirementPageService) CheckTransferClaim(ctx context.Context, claim kn
 	if err != nil {
 		return err
 	}
-	stale := len(pages) == 0 || len(versions) != len(payload.Transfer.Owners)
+	// Missing proof may be temporary during a refresh. Keep the reservation
+	// until verified evidence establishes whether the page is stale.
+	if len(versions) != len(payload.Transfer.Owners) {
+		return ErrSourceLifecycleConflict
+	}
+	stale := len(pages) == 0
 	if !stale {
 		p := pages[0]
 		actual := transferDescriptor(scope, CanonicalPageProvenance{ID: p.ID, Digest: p.Digest, SourceRefs: p.SourceRefs}, versions)
