@@ -229,7 +229,8 @@ func (store *Store) RenewClaim(ctx context.Context, scope knowl.ScopeRef, id kno
 		UPDATE knowl_operations
 		SET work_lease_token = $1, work_lease_expires_at = $2
 		WHERE scope = $3 AND operation_id = $4 AND work_lease_token = $5
-		  AND status NOT IN ($6, $7)`,
+		  AND work_lease_expires_at>clock_timestamp()
+          AND status NOT IN ($6, $7)`,
 		next.Token, next.ExpiresAt.UTC(), scope, id, currentToken,
 		knowl.StatusCommitted, knowl.StatusFailed)
 }

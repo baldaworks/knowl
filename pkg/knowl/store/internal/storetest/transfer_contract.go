@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	workspace := &transferWorkspace{schema: schema, items: []app.CanonicalPageProvenance{{ID: "shared", Digest: "page-digest", SourceRefs: []string{"b", "a"}, Owners: []knowl.SourceOwner{second, first, first}}}}
 	ops := h.Store.(app.OperationStore)
 	records := h.Store.(app.RetirementOperationStore)
-	pages, err := app.NewRetirementPageService(workspace, ops, struct{ app.SearchIndex }{}, h.Store, struct{ app.RetirementCommitter }{}, nil, app.RetirementPageOptions{})
+	pages, err := app.NewRetirementPageService(workspace, ops, struct{ app.SearchIndex }{}, h.Store, struct{ app.RetirementCommitter }{}, nil, app.RetirementPageOptions{ApplyCoordinator: workspace})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,4 +73,44 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if err != nil || len(claim.Descriptor.RetirementPage.Transfer.Owners) != 2 {
 		t.Fatalf("claim: %v", err)
 	}
+
+	if err := pages.CheckTransferClaim(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	expired := knowl.WorkLease{Token: "expire-transfer", ExpiresAt: time.Now().Add(200 * time.Millisecond)}
+	if err := ops.RenewClaim(ctx, scope, id, claim.Lease.Token, expired); err != nil {
+		t.Fatal(err)
+	}
+	claim.Lease = expired
+	time.Sleep(time.Until(expired.ExpiresAt) + 10*time.Millisecond)
+	if err := pages.CheckTransferClaim(ctx, claim); !errors.Is(err, app.ErrWorkLeaseConflict) {
+		t.Fatalf("expired lease: %v", err)
+	}
+	if err := ops.RenewClaim(ctx, scope, id, expired.Token, futureLease("invalid-renewal")); !errors.Is(err, app.ErrWorkLeaseConflict) {
+		t.Fatalf("expired renewal: %v", err)
+	}
+
+	newer, err := ops.ClaimOperation(ctx, scope, id, knowl.WorkLease{Token: "newer-transfer", ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace.items[0].Digest = "changed-preimage"
+	if err := pages.CheckTransferClaim(ctx, claim); !errors.Is(err, app.ErrWorkLeaseConflict) {
+		t.Fatalf("lost lease: %v", err)
+	}
+	if err := pages.CheckTransferClaim(ctx, newer); !errors.Is(err, app.ErrRetirementPageStale) {
+		t.Fatalf("old preimage: %v", err)
+	}
+	operation, err := ops.Operation(ctx, scope, id)
+	if err != nil || operation.Status != knowl.StatusCommitted {
+		t.Fatalf("stale claim left pending: %v %v", operation.Status, err)
+	}
+	if requireLifecycle(t, ctx, h.Store, scope, first).ScanCursor != "" {
+		t.Fatal("rescan missing")
+	}
+}
+
+func (w *transferWorkspace) ReadPages(context.Context, knowl.ScopeRef, []knowl.PageID, knowl.ReadLimits) ([]knowl.PageSnapshot, error) {
+	item := w.items[0]
+	return []knowl.PageSnapshot{{ID: item.ID, Digest: item.Digest, SourceRefs: item.SourceRefs}}, nil
 }

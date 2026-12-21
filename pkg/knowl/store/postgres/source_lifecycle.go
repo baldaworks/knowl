@@ -581,3 +581,7 @@ func (store *Store) SuccessorInventory(ctx context.Context, scope knowl.ScopeRef
 func (store *Store) SaveTransferProgress(ctx context.Context, before knowl.SourceLifecycle, version citation.Version, cursor string, matches int64, complete bool) error {
 	return supersession.Progress(ctx, store.db, scanExecution, before, version, cursor, matches, complete)
 }
+
+func (store *Store) FenceTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, stale bool) error {
+	return supersession.Fence(ctx, store.db, scanExecution, claim, versions, stale, false)
+}

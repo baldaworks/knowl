@@ -23,8 +23,9 @@ const (
 // RetirementPageOptions contains the established bounded planner and apply
 // settings for one durable page operation.
 type RetirementPageOptions struct {
-	Planner       RetirementPlannerOptions
-	LeaseDuration time.Duration
+	ApplyCoordinator ApplyCoordinator
+	Planner          RetirementPlannerOptions
+	LeaseDuration    time.Duration
 }
 
 // RetirementOperationContent is the narrow canonical capability used by the
@@ -42,14 +43,15 @@ type RetirementOperationContent interface {
 // RetirementPageService reserves and executes one idempotent page-scoped
 // retirement unit through the existing generic operation lifecycle.
 type RetirementPageService struct {
-	content       RetirementOperationContent
-	operations    OperationStore
-	index         SearchIndex
-	lifecycles    SourceLifecycleReader
-	committer     RetirementCommitter
-	planner       *RetirementPlanner
-	catalogLimits knowl.CatalogLimits
-	leaseDuration time.Duration
+	applyCoordinator ApplyCoordinator
+	content          RetirementOperationContent
+	operations       OperationStore
+	index            SearchIndex
+	lifecycles       SourceLifecycleReader
+	committer        RetirementCommitter
+	planner          *RetirementPlanner
+	catalogLimits    knowl.CatalogLimits
+	leaseDuration    time.Duration
 }
 
 // NewRetirementPageService constructs the durable page runner.
@@ -77,7 +79,7 @@ func NewRetirementPageService(
 		options.LeaseDuration = defaultLeaseDuration
 	}
 	return &RetirementPageService{
-		content: content, operations: operations, index: index, lifecycles: lifecycles,
+		applyCoordinator: options.ApplyCoordinator, content: content, operations: operations, index: index, lifecycles: lifecycles,
 		committer: committer, planner: planner, catalogLimits: catalogLimits, leaseDuration: options.LeaseDuration,
 	}, nil
 }
@@ -176,6 +178,9 @@ func (service *RetirementPageService) RunToTerminal(ctx context.Context, claim k
 	if descriptor.Kind != knowl.WorkSourceRetirementPage || descriptor.RetirementPage == nil ||
 		claim.Operation.ID != descriptor.OperationID || strings.TrimSpace(claim.Lease.Token) == "" ||
 		ValidateGenericExecutionDescriptor(descriptor.Schema.Scope, descriptor) != nil {
+		return IngestResult{}, ErrExecutionDescriptorUnavailable
+	}
+	if descriptor.RetirementPage.Transfer != nil {
 		return IngestResult{}, ErrExecutionDescriptorUnavailable
 	}
 	scope, id := descriptor.Schema.Scope, descriptor.OperationID

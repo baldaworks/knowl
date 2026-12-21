@@ -65,6 +65,17 @@ func (c *SourceRetirementCoordinator) advanceTransfer(ctx context.Context, state
 	defer release()
 	reset := func() error { return store.SaveTransferProgress(ctx, state, inv.Version, "", 0, false) }
 	if state.ScanComplete {
+		if state.ScanRoundMatches > 0 {
+			progress, err := c.operationProgress(ctx, state)
+			if err != nil {
+				return result, err
+			}
+			if blocker := retirementOperationBlocker(progress.Operations); blocker != "" {
+				result.BlockerCode = blocker
+				return result, nil
+			}
+		}
+
 		result.VerificationRestarted = true
 		return result, reset()
 	}
@@ -120,4 +131,54 @@ func (s *RetirementPageService) reserveTransfer(ctx context.Context, scope knowl
 	}
 	_, err = s.operations.ReserveOperation(ctx, identity, knowl.ExecutionDescriptor{Kind: identity.Kind, OperationID: id, Schema: schema, RetirementPage: &payload})
 	return err
+}
+
+type transferClaimStore interface {
+	citation.Reader
+	FenceTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, stale bool) error
+}
+
+// CheckTransferClaim verifies an exclusive claim against the canonical page.
+// A stale received reservation is settled as a no-op. Publication must repeat
+// verification under the writer lock, never reuse an earlier authorization.
+func (s *RetirementPageService) CheckTransferClaim(ctx context.Context, claim knowl.WorkClaim) error {
+	d := claim.Descriptor
+	scope := d.Schema.Scope
+	payload := d.RetirementPage
+	if payload == nil || payload.Transfer == nil || claim.Operation.ID != d.OperationID || ValidateGenericExecutionDescriptor(scope, d) != nil {
+		return ErrExecutionDescriptorUnavailable
+	}
+	store, ok := s.lifecycles.(transferClaimStore)
+	if !ok || s.applyCoordinator == nil {
+		return ErrSourceLifecycleInvalid
+	}
+	release, err := acquireApplyScope(ctx, s.applyCoordinator, scope)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pages, err := s.content.ReadPages(ctx, scope, []knowl.PageID{payload.PageID}, s.planner.readLimits)
+	if err != nil {
+		return err
+	}
+	if len(pages) > 1 || len(pages) == 1 && pages[0].ID != payload.PageID {
+		return ErrRetirementPlanInvalid
+	}
+	versions, err := transferVersions(ctx, store, scope, payload.Transfer.Owners)
+	if err != nil {
+		return err
+	}
+	stale := len(pages) == 0 || len(versions) != len(payload.Transfer.Owners)
+	if !stale {
+		p := pages[0]
+		actual := transferDescriptor(scope, CanonicalPageProvenance{ID: p.ID, Digest: p.Digest, SourceRefs: p.SourceRefs}, versions)
+		stale = actual.RetirementGeneration != payload.RetirementGeneration
+	}
+	if err := store.FenceTransfer(ctx, claim, versions, stale); err != nil {
+		return err
+	}
+	if stale {
+		return ErrRetirementPageStale
+	}
+	return nil
 }
