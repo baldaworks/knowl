@@ -208,9 +208,10 @@ type HierarchyExecutionDescriptor struct {
 // page-scoped source-retirement operation. It never carries page content or a
 // collection of pages.
 type RetirementPageExecutionDescriptor struct {
-	PageID               PageID      `json:"page_id"`
-	RetirementGeneration string      `json:"retirement_generation"`
-	Owner                SourceOwner `json:"owner"`
+	Transfer             *TransferPage `json:"transfer,omitempty"`
+	PageID               PageID        `json:"page_id"`
+	RetirementGeneration string        `json:"retirement_generation"`
+	Owner                SourceOwner   `json:"owner"`
 }
 
 // WorkLease grants temporary ownership of application-level operation work.
@@ -398,4 +399,9 @@ type ModelEditPlan struct {
 	SourceRefs       []string          `json:"source_refs"`
 	Edits            []FileEdit        `json:"edits"`
 	Rationale        string            `json:"rationale,omitempty"`
+}
+
+// TransferPage associates one immutable page fingerprint with all eligible predecessors.
+type TransferPage struct {
+	Owners []SourceOwner `json:"owners"`
 }

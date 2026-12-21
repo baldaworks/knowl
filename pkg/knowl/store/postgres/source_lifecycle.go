@@ -577,3 +577,7 @@ func (store *Store) SourceProtected(ctx context.Context, scope knowl.ScopeRef, o
 func (store *Store) SuccessorInventory(ctx context.Context, scope knowl.ScopeRef, old knowl.SourceOwner) (citation.Inventory, error) {
 	return supersession.Read(ctx, store.db, scope, old, scanExecution)
 }
+
+func (store *Store) SaveTransferProgress(ctx context.Context, before knowl.SourceLifecycle, version citation.Version, cursor string, matches int64, complete bool) error {
+	return supersession.Progress(ctx, store.db, scanExecution, before, version, cursor, matches, complete)
+}

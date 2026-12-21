@@ -142,6 +142,7 @@ type SourceRetirementCoordinator struct {
 	wake              func(knowl.OperationID)
 	advanceMu         sync.Mutex
 	ownerCursor       knowl.SourceOwner
+	transferCursor    knowl.SourceOwner
 	recoveryAfter     knowl.OperationID
 	recoveryCandidate *OrphanSourceOperation
 	recoveryCursor    CanonicalProvenanceCursor
@@ -222,6 +223,15 @@ func (coordinator *SourceRetirementCoordinator) Advance(ctx context.Context) ([]
 	if len(states) != 0 {
 		coordinator.ownerCursor = states[len(states)-1].Owner
 	}
+	transfers, err := coordinator.lifecycles.SourceLifecycles(ctx, coordinator.scope, SourceLifecycleListOptions{State: knowl.SourceLifecycleSuperseded, After: coordinator.transferCursor, Limit: maxSourceLifecycleList})
+	if err != nil {
+		return nil, err
+	}
+	coordinator.transferCursor = knowl.SourceOwner{}
+	if len(transfers) == maxSourceLifecycleList {
+		coordinator.transferCursor = transfers[len(transfers)-1].Owner
+	}
+	states = append(states, transfers...)
 	results := make([]SourceRetirementAdvanceResult, 0, len(states))
 	failures := make([]error, 0)
 	if recoveryErr != nil && !knownRetirementBlocker(recoveryErr) {
@@ -258,11 +268,14 @@ func (coordinator *SourceRetirementCoordinator) advanceOwner(ctx context.Context
 	if ValidateSourceLifecycle(state) != nil || state.Scope != coordinator.scope || state.Owner != owner {
 		return result, ErrSourceLifecycleInvalid
 	}
-	if state.State != knowl.SourceLifecycleRetiring {
+	if state.State != knowl.SourceLifecycleRetiring && state.State != knowl.SourceLifecycleSuperseded {
 		return result, nil
 	}
 	protected, err := coordinator.lifecycles.SourceProtected(ctx, coordinator.scope, owner)
-	if err != nil || protected {
+	if err == nil && protected {
+		return coordinator.advanceTransfer(ctx, state, result)
+	}
+	if err != nil || state.State == knowl.SourceLifecycleSuperseded {
 		return result, err
 	}
 	if state.ReplacementPending != 0 {

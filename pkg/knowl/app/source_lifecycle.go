@@ -282,7 +282,7 @@ func ValidateSourceLifecycle(state knowl.SourceLifecycle) error {
 			return ErrSourceLifecycleInvalid
 		}
 	case knowl.SourceLifecycleSuperseded:
-		if state.ScanCursor != "" || state.ScanRoundMatches != 0 || state.ScanComplete || state.ReplacementPending != 0 || state.BlockerCode != "" {
+		if state.ReplacementPending != 0 {
 			return ErrSourceLifecycleInvalid
 		}
 		fallthrough
