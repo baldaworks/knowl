@@ -900,6 +900,21 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			}
 			if test == activeOwner {
 				at = at.Add(time.Minute)
+				paused := append([]app.DesiredSourceOwner(nil), desired...)
+				paused[0].Supersedes = nil
+				reconcile(paused)
+				reconcile(paused)
+				requireBlockedInventory(t, h.OpenPeer(t).(citation.Reader), scope, old)
+				if err := h.CheckVersion(ctx, inventory.Version); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+					t.Fatalf("paused version: %v", err)
+				}
+				reconcile(desired)
+				restored, err := reader.SuccessorInventory(ctx, scope, old)
+				if err != nil || restored.Version.BindingGeneration != inventory.Version.BindingGeneration || restored.Version.AuthorityEpoch <= inventory.Version.AuthorityEpoch || restored.Version.AcceptedRun != run.ID {
+					t.Fatalf("restore: %v %v", restored.Version, err)
+				}
+
+				at = at.Add(time.Minute)
 				other := app.DesiredSourceOwner{Owner: knowl.SourceOwner{Adapter: next.Adapter, SourceID: "unrelated"}, ConfigDigest: run.ConfigDigest}
 				reconcile(append(desired, other))
 				if requireLifecycle(t, ctx, h.Store, scope, other.Owner).State != knowl.SourceLifecycleActive {

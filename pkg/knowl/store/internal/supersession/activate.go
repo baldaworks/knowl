@@ -133,11 +133,11 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
  AND r.status='succeeded' AND r.complete_scan AND r.failed=0 AND r.failure_class='' AND r.config_digest=l.config_digest
  AND r.checkpoint=s.checkpoint AND r.checkpoint<>'' AND length(r.candidate_digest)=64 AND r.content_generation<>''`
 	const pending = ` AND b.phase='pending' AND l.authority_epoch=r.handoff_epoch AND b.generation<=r.handoff_epoch`
-	const active = ` AND b.phase='superseded' AND b.accepted_run_id<>'' AND b.generation<=l.authority_epoch
+	const active = ` AND NOT b.paused AND b.phase='superseded' AND b.accepted_run_id<>'' AND b.generation<=l.authority_epoch
  AND EXISTS (SELECT 1 FROM knowl_sync_runs accepted WHERE accepted.scope=b.scope AND accepted.source_id=b.successor_id AND accepted.run_id=b.accepted_run_id
  AND accepted.handoff_epoch>=b.generation AND accepted.handoff_epoch<=l.authority_epoch AND accepted.status='succeeded' AND accepted.complete_scan)
  AND EXISTS (SELECT 1 FROM knowl_source_lifecycle p JOIN knowl_source_lifecycle_authority a ON a.scope=p.scope
- WHERE p.scope=b.scope AND p.adapter=b.predecessor_adapter AND p.source_id=b.predecessor_id AND p.state='superseded'
+ WHERE p.scope=b.scope AND p.adapter=b.predecessor_adapter AND p.source_id=b.predecessor_id AND p.state IN ('superseded','retiring')
  AND a.epoch=l.authority_epoch AND a.generation=l.authority_generation AND p.authority_epoch=a.epoch AND p.authority_generation=a.generation)`
 	query := current + active
 	if activating {

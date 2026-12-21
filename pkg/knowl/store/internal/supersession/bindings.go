@@ -14,27 +14,30 @@ type bindings map[knowl.SourceOwner]knowl.SourceOwner
 
 // Reconcile runs under the authority lock. An epoch mismatch rolls back changes
 // in the caller, including any binding-only changes made here.
-func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRequest, epoch uint64) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT predecessor_adapter, predecessor_id, successor_adapter, successor_id, phase FROM knowl_source_supersession WHERE scope=$1`, r.Scope)
+func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRequest, epoch uint64) (bindings, bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT predecessor_adapter, predecessor_id, successor_adapter, successor_id, phase, paused FROM knowl_source_supersession WHERE scope=$1`, r.Scope)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	current := bindings{}
 	activated := bindings{}
+	paused := map[knowl.SourceOwner]bool{}
 	for rows.Next() {
 		var old, next knowl.SourceOwner
 		var phase string
-		if err := rows.Scan(&old.Adapter, &old.SourceID, &next.Adapter, &next.SourceID, &phase); err != nil {
-			return false, err
+		var stopped bool
+		if err := rows.Scan(&old.Adapter, &old.SourceID, &next.Adapter, &next.SourceID, &phase, &stopped); err != nil {
+			return nil, false, err
 		}
 		current[old] = next
 		if phase == "superseded" {
 			activated[old] = next
+			paused[old] = stopped
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return nil, false, err
 	}
 	desired := bindings{}
 	for _, item := range r.Desired {
@@ -43,24 +46,33 @@ func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRe
 		}
 	}
 	// A removed declaration pauses an activated transfer without exposing it to ordinary retirement.
+	changes := map[knowl.SourceOwner]bool{}
 	for old, next := range activated {
 		if replacement, ok := desired[old]; ok && replacement != next {
-			return false, app.ErrSourceLifecycleConflict
+			return nil, false, app.ErrSourceLifecycleConflict
+		}
+		if _, present := desired[old]; present == paused[old] {
+			changes[old] = !present
 		}
 		desired[old] = next
 	}
-	if maps.Equal(current, desired) {
-		return false, nil
+	if len(changes) == 0 && maps.Equal(current, desired) {
+		return activated, false, nil
 	}
 	if r.ExpectedAuthorityEpoch != epoch {
-		return false, app.ErrSourceLifecycleConflict
+		return nil, false, app.ErrSourceLifecycleConflict
+	}
+	for old, stop := range changes {
+		if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_supersession SET paused=$1 WHERE scope=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, stop, r.Scope, old.Adapter, old.SourceID); err != nil {
+			return nil, false, err
+		}
 	}
 	for old, next := range current {
 		if desired[old] == next {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM knowl_source_supersession WHERE scope=$1 AND predecessor_adapter=$2 AND predecessor_id=$3`, r.Scope, old.Adapter, old.SourceID); err != nil {
-			return false, err
+			return nil, false, err
 		}
 	}
 	for old, next := range desired {
@@ -70,10 +82,10 @@ func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRe
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowl_source_supersession
  (scope,predecessor_adapter,predecessor_id,successor_adapter,successor_id,phase,generation)
  VALUES ($1,$2,$3,$4,$5,'pending',$6)`, r.Scope, old.Adapter, old.SourceID, next.Adapter, next.SourceID, epoch+1); err != nil {
-			return false, err
+			return nil, false, err
 		}
 	}
-	return true, nil
+	return activated, true, nil
 }
 
 type reader interface {
@@ -101,7 +113,7 @@ func Guard(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, owner knowl.So
 // They no longer sync, so only active owners participate in readiness.
 func VerifyInventory(ctx context.Context, tx *sql.Tx, authority knowl.SourceLifecycleAuthority, desired []app.DesiredSourceOwner) error {
 	rows, err := tx.QueryContext(ctx, `SELECT adapter, source_id, superseded_config_digest, authority_epoch, authority_generation
- FROM knowl_source_lifecycle WHERE scope=$1 AND state='superseded' AND superseded_config_digest<>'' LIMIT 129`, authority.Scope)
+ FROM knowl_source_lifecycle WHERE scope=$1 AND state IN ('superseded','retiring','deleted') AND superseded_config_digest<>'' LIMIT 129`, authority.Scope)
 	if err != nil {
 		return err
 	}
