@@ -1,0 +1,108 @@
+package app
+
+import (
+	"context"
+	"slices"
+	"strings"
+
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
+	"github.com/baldaworks/knowl/pkg/knowl/okf"
+	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
+	"github.com/baldaworks/knowl/pkg/knowl/wiki"
+)
+
+type transferDraft struct {
+	page         knowl.PageSnapshot
+	doc          okf.Document
+	replacements map[string]knowl.AcceptedSource
+	changed      map[string]knowl.AcceptedSource
+	versions     []citation.Version
+}
+
+func planTransfer(ctx context.Context, reader citation.Reader, content RetirementContentReader, scope knowl.ScopeRef, page knowl.PageSnapshot, owners []knowl.SourceOwner) (*transferDraft, error) {
+	if len(page.SourceRefs) > maxRetirementPageRefs || digestHierarchyBytes([]byte(page.Content)) != page.Digest {
+		return nil, ErrRetirementPlanInvalid
+	}
+	doc, err := okf.ParseConcept(strings.TrimPrefix(page.Path, "wiki/"), []byte(page.Content), okf.DefaultLimits())
+	if err != nil {
+		return nil, ErrRetirementPlanInvalid
+	}
+	meta, err := wiki.FrontmatterFromMetadata(doc.Metadata)
+	refs, dup := normalizedUniqueRefs(meta.SourceRefs)
+	if err != nil || dup || !slices.Equal(refs, page.SourceRefs) {
+		return nil, ErrRetirementPlanInvalid
+	}
+	sources, err := content.ResolveAcceptedSources(ctx, scope, refs)
+	if err != nil {
+		return nil, ErrRetirementEvidenceUnavailable
+	}
+	d := &transferDraft{page: page, doc: doc, replacements: map[string]knowl.AcceptedSource{}, changed: map[string]knowl.AcceptedSource{}}
+	for _, o := range owners {
+		var keys []citation.Occurrence
+		for i, ref := range meta.SourceRefs {
+			if citationOwner(sources[ref], scope, o) {
+				keys = append(keys, citation.Occurrence{Page: page.ID, Position: i, Ref: ref})
+			}
+		}
+		if len(keys) == 0 {
+			return nil, ErrRetirementPageStale
+		}
+		batch, err := ClassifyCitations(ctx, reader, content, scope, o, keys)
+		if err != nil {
+			return nil, err
+		}
+		if batch.Version.CurrentRun == "" {
+			return nil, ErrSourceLifecycleConflict
+		}
+		d.versions = append(d.versions, batch.Version)
+		for _, key := range keys {
+			decision := batch.Decisions[key]
+			switch decision.Outcome {
+			case citation.Changed:
+				d.changed[key.Ref] = decision.Selected
+			case citation.Rename, citation.Exact:
+			default:
+				continue
+			}
+			d.replacements[key.Ref] = decision.Selected
+		}
+	}
+	if len(d.replacements) == 0 {
+		return nil, ErrRetirementEvidenceUnavailable
+	}
+	fields := doc.Metadata.Extensions
+	if !meta.Legacy {
+		fields, _ = fields["knowl"].(map[string]any)
+	}
+	if fields == nil {
+		return nil, ErrRetirementPlanInvalid
+	}
+	values := make([]any, len(meta.SourceRefs))
+	seen := map[string]bool{}
+	for i, ref := range meta.SourceRefs {
+		if s, ok := d.replacements[ref]; ok {
+			if meta.SourceDocument != nil && *meta.SourceDocument == sources[ref].SourceDocument {
+				v := s.SourceDocument
+				fields["source_document"] = map[string]any{"source_id": string(v.SourceID), "document_id": string(v.DocumentID), "revision": v.Revision, "uri": v.URI}
+			}
+			ref = SourceRefKey(s)
+		}
+		if seen[ref] || ref == "" {
+			return nil, ErrRetirementPlanInvalid
+		}
+		seen[ref] = true
+		values[i] = ref
+	}
+	fields["source_refs"] = values
+	return d, nil
+}
+
+func (d *transferDraft) render(body string) ([]byte, error) {
+	doc := d.doc
+	doc.Body = body
+	raw, err := okf.RenderConcept(strings.TrimPrefix(d.page.Path, "wiki/"), doc, okf.DefaultLimits())
+	if err != nil {
+		return nil, ErrRetirementPlanInvalid
+	}
+	return raw, nil
+}
