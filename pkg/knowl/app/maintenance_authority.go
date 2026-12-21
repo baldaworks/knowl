@@ -35,7 +35,7 @@ func maintenanceAcceptedOwner(source knowl.AcceptedSource) (knowl.SourceOwner, b
 }
 
 // ValidateMaintenanceAuthority authenticates exact configured owners against
-// active lifecycle authority. Revalidation compares only applicable owner
+// current lifecycle authority. Revalidation compares only applicable owner
 // configuration/activation stamps, so unrelated inventory changes remain safe.
 func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleReader, content RetirementContentReader, scope knowl.ScopeRef, edits []knowl.FileEdit, declared []string, expected *maintenanceauthority.Stamp) (*maintenanceauthority.Stamp, []knowl.MaintenanceDiagnostic, error) {
 	authority, err := reader.SourceLifecycleAuthority(ctx, scope)
@@ -90,7 +90,9 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 	}
 	states := make(map[knowl.SourceOwner]knowl.SourceLifecycle)
 	var diagnostics []knowl.MaintenanceDiagnostic
-	check := func(path, ref string) error {
+	snapshot := &maintenanceauthority.Stamp{Scope: scope, Generation: authority.Generation, Epoch: authority.Epoch}
+	retained := map[string]bool{}
+	check := func(path, ref string, declaration bool) error {
 		source, found := raw[ref]
 		if !found {
 			return nil
@@ -122,6 +124,30 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 				}
 				code = CitationSourceAuthorityChangedCode
 			}
+			if state.State == knowl.SourceLifecycleSuperseded && state.Scope == scope && state.Owner == owner && state.AuthorityEpoch == authority.Epoch && state.AuthorityGeneration == authority.Generation {
+				code = CitationSourceAuthorityChangedCode
+				if declaration {
+					if retained[ref] {
+						return nil
+					}
+				} else {
+					protected, err := reader.SourceProtected(ctx, scope, owner)
+					if err != nil {
+						return err
+					}
+					if protected {
+						seal, ok := retainedCitation(ctx, content, path, ref, source, state)
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						if ok && (expected == nil || slices.Contains(expected.Retained, seal)) {
+							snapshot.Retained = append(snapshot.Retained, seal)
+							retained[ref] = true
+							return nil
+						}
+					}
+				}
+			}
 			if state.State == knowl.SourceLifecycleRetiring || state.State == knowl.SourceLifecycleDeleted {
 				code = CitationSourceRetiringCode
 			}
@@ -136,7 +162,7 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 		metadata, parseErr := knowlwiki.ParseFrontmatter(string(edit.Content))
 		if parseErr == nil {
 			for _, ref := range metadata.SourceRefs {
-				if err := check(edit.Path, ref); err != nil {
+				if err := check(edit.Path, ref, false); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -147,7 +173,7 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 		if len(edits) > 0 {
 			path = edits[0].Path
 		}
-		if err := check(path, ref); err != nil {
+		if err := check(path, ref, true); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -158,7 +184,6 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 	if len(diagnostics) > 0 {
 		return nil, diagnostics, &MaintenanceAuthorityError{Diagnostics: diagnostics}
 	}
-	snapshot := &maintenanceauthority.Stamp{Scope: scope, Generation: authority.Generation, Epoch: authority.Epoch}
 	for owner, state := range states {
 		snapshot.Owners = append(snapshot.Owners, maintenanceauthority.Owner{Owner: owner, ConfigDigest: state.ConfigDigest, ActivatedEpoch: state.ActivatedEpoch})
 	}
@@ -169,4 +194,23 @@ func ValidateMaintenanceAuthority(ctx context.Context, reader SourceLifecycleRea
 		return cmp.Compare(a.Owner.SourceID, b.Owner.SourceID)
 	})
 	return snapshot, nil, nil
+}
+
+// retainedCitation binds the exact preimage and raw revision to this handoff.
+// Only the digest enters the journal. Missing preimages fail closed.
+func retainedCitation(ctx context.Context, content RetirementContentReader, path, ref string, source knowl.AcceptedSource, state knowl.SourceLifecycle) (string, bool) {
+	id, ok := knowlwiki.PageIDFromPath(path)
+	if !ok || source.Scope != state.Scope || ValidateAcceptedSourceDescriptor(source) != nil || state.RetirementEpoch == 0 || !validSHA256(state.RetirementGeneration) {
+		return "", false
+	}
+	limits := DefaultReadLimits()
+	pages, err := content.ReadPages(ctx, state.Scope, []knowl.PageID{id}, limits)
+	if err != nil || len(pages) != 1 || pages[0].ID != id || pages[0].Path != path || !slices.Contains(pages[0].SourceRefs, ref) || digestHierarchyBytes([]byte(pages[0].Content)) != pages[0].Digest {
+		return "", false
+	}
+	raw, err := content.ReadSource(ctx, source, limits)
+	if err != nil || digestHierarchyBytes(raw) != source.Version.Digest {
+		return "", false
+	}
+	return digestHierarchyBytes([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%d", path, pages[0].Digest, ref, source.Version.Digest, state.Owner.SourceID, state.RetirementGeneration, state.RetirementEpoch))), true
 }

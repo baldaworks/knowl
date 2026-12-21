@@ -559,3 +559,63 @@ func ordinaryAuthorityFixture(t *testing.T) (*hostMaintenanceContent, knowl.Vali
 	plan := knowl.ValidatedEditPlan{OperationID: "ordinary-active", Scope: testScope, SchemaDigest: schema.Digest, RequiredSourceRef: ref, SourceRefs: []string{ref}, Edits: []knowl.FileEdit{{Path: maintenanceTestPagePath, Content: validWorkspacePage("entities/late", "Late", ref, "")}}}
 	return workspace, plan, reader
 }
+
+func TestSupersededCitationRequiresOriginalPage(t *testing.T) {
+	for _, variant := range []string{"retain", "copy", "restore", "changed", "activated", "declared"} {
+		t.Run(variant, func(t *testing.T) {
+			ctx := t.Context()
+			w, plan, reader := ordinaryAuthorityFixture(t)
+			ref := plan.RequiredSourceRef
+			original := validWorkspacePage("entities/late", "Before", ref, "")
+			plan.Edits[0].ExpectedDigest = digestBytes(original)
+			writeMaintenanceFixture(t, w, maintenanceTestPagePath, original)
+			activate := func() {
+				for owner, state := range reader.states {
+					state.State = knowl.SourceLifecycleSuperseded
+					state.RetirementGeneration = strings.Repeat("f", 64)
+					state.RetirementEpoch = 1
+					reader.states[owner] = state
+				}
+			}
+			if variant != "activated" {
+				activate()
+			}
+			switch variant {
+			case "copy":
+				plan.Edits = []knowl.FileEdit{{Path: testPageOnePath, Content: validWorkspacePage(testPageOneID, "Copy", ref, "")}}
+			case "restore":
+				writeMaintenanceFixture(t, w, maintenanceTestPagePath, validWorkspacePage("entities/late", "Removed", acceptStructuredWorkspaceSource(t, w, "other", "new.md", "v2"), ""))
+			case "declared":
+				plan.Edits = nil
+			}
+			staged, err := w.StagePlan(ctx, plan)
+			if variant == "copy" || variant == "restore" || variant == "declared" {
+				if !errors.Is(err, app.ErrMaintenanceAuthorityRejected) {
+					t.Fatalf("stage: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if variant == "activated" {
+				activate()
+			}
+			if variant == "changed" {
+				original = validWorkspacePage("entities/late", "Concurrent", ref, "")
+				writeMaintenanceFixture(t, w, maintenanceTestPagePath, original)
+			}
+			_, err = w.Commit(ctx, staged)
+			if variant == "retain" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = w.Commit(ctx, staged); err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, app.ErrMaintenanceAuthorityRejected) || string(mustReadHierarchyFile(t, w, maintenanceTestPagePath)) != string(original) {
+				t.Fatalf("stale commit: %v", err)
+			}
+		})
+	}
+}
