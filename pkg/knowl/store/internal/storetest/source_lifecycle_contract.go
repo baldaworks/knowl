@@ -877,10 +877,14 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 					t.Fatalf("lost predecessor protection: %v", err)
 				}
 			}
+			waiting := []knowl.SourceOwner{next}
 			if test == changedOwner || test == removedOwner {
 				at = at.Add(time.Minute)
 				if test == changedOwner {
 					desired[1].ConfigDigest = strings.Repeat("e", 64)
+					other := knowl.SourceOwner{Adapter: next.Adapter, SourceID: "independent"}
+					desired = append(desired, app.DesiredSourceOwner{Owner: other, ConfigDigest: run.ConfigDigest})
+					waiting = append(waiting, other)
 				} else {
 					desired = desired[:1]
 				}
@@ -890,23 +894,25 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				}
 			}
 			if test == exactCase || configured {
-				checkOrphanAfterHandoff(t, h, scope, a, next)
+				checkOrphanAfterHandoff(t, h, scope, a, waiting)
 			}
 		})
 	}
 }
 
-func checkOrphanAfterHandoff(t *testing.T, h SourceLifecycleHarness, scope knowl.ScopeRef, a knowl.SourceLifecycleAuthority, next knowl.SourceOwner) {
+func checkOrphanAfterHandoff(t *testing.T, h SourceLifecycleHarness, scope knowl.ScopeRef, a knowl.SourceLifecycleAuthority, waiting []knowl.SourceOwner) {
 	t.Helper()
 	ctx := t.Context()
 	request := reserveOrphan(t, h, scope, a.UpdatedAt.Add(time.Minute), a)
 	store := h.Store.(app.SourceLifecycleRecoveryStore)
-	if _, err := store.RecoverSourceLifecycle(ctx, request); !errors.Is(err, app.ErrSourceReplacementNotReady) {
-		t.Fatalf("unready successor must block unrelated recovery: %v", err)
-	}
-	active := requireLifecycle(t, ctx, h.Store, scope, next)
-	if _, err := h.Store.MarkSourceLifecycleReady(ctx, app.SourceLifecycleReadyUpdate{Scope: scope, Owner: next, AuthorityGeneration: a.Generation, AuthorityEpoch: a.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: a.UpdatedAt.Add(time.Minute)}); err != nil {
-		t.Fatal(err)
+	for _, owner := range waiting {
+		if _, err := store.RecoverSourceLifecycle(ctx, request); !errors.Is(err, app.ErrSourceReplacementNotReady) {
+			t.Fatalf("unready %v must block unrelated recovery: %v", owner, err)
+		}
+		active := requireLifecycle(t, ctx, h.Store, scope, owner)
+		if _, err := h.Store.MarkSourceLifecycleReady(ctx, app.SourceLifecycleReadyUpdate{Scope: scope, Owner: owner, AuthorityGeneration: a.Generation, AuthorityEpoch: a.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: a.UpdatedAt.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got, err := store.RecoverSourceLifecycle(ctx, request); err != nil || got.State != knowl.SourceLifecycleRetiring {
 		t.Fatalf("unrelated recovery after handoff: %v %v", got.State, err)
