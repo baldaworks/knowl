@@ -137,6 +137,11 @@ func (store *Store) ReserveOperation(ctx context.Context, identity knowl.Operati
 		sourceVersion = string(descriptor.RetirementPage.PageID)
 		sourceDigest = descriptor.RetirementPage.RetirementGeneration
 		if descriptor.RetirementPage.Transfer != nil {
+			// Concurrent inserts can hit the source generation key before the
+			// operation ID arbiter. Serialize only replays of this transfer.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('knowl:transfer:' || $1,0))`, id); err != nil {
+				return app.OperationReservation{}, fmt.Errorf("lock transfer reservation: %w", err)
+			}
 			sourceVersion = string(id)
 		}
 	}
