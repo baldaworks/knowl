@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -160,6 +161,56 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 		t.Fatal("no pending transfer")
 		return knowl.WorkClaim{}
 	}
+	staged := reserve()
+	guard := h.Store.(interface {
+		citation.Reader
+		PublishTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, digest string, stale bool, write func() error) error
+	})
+	var versions []citation.Version
+	for _, o := range staged.Descriptor.RetirementPage.Transfer.Owners {
+		inv, err := guard.SuccessorInventory(ctx, scope, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		versions = append(versions, inv.Version)
+	}
+	const stageDigest = "transfer-stage"
+	writes := 0
+	write := func() error { writes++; return nil }
+	check := func(c knowl.WorkClaim, digest string, want error) {
+		t.Helper()
+		if err := guard.PublishTransfer(ctx, c, versions, digest, false, write); !errors.Is(err, want) {
+			t.Fatalf("guard %v want %v", err, want)
+		}
+	}
+	check(staged, stageDigest, app.ErrWorkLeaseConflict)
+	if err := ops.SavePlan(ctx, staged.Operation.ID, knowl.PlanSummary{OperationID: string(staged.Operation.ID), Digest: stageDigest, FileCount: 1, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.MarkApplying(ctx, staged.Operation.ID, knowl.Lease{Token: "applying", ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	wrong := staged
+	wrong.Lease.Token = "expired"
+	check(wrong, stageDigest, app.ErrWorkLeaseConflict)
+	ack := h.Store.(interface {
+		CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit) error
+	})
+	if err := ack.CommitTransferOutcome(ctx, wrong, knowl.ContentCommit{Generation: "wrong-claim"}); !errors.Is(err, app.ErrWorkLeaseConflict) {
+		t.Fatalf("unfenced completion: %v", err)
+	}
+	check(staged, "wrong-stage", app.ErrWorkLeaseConflict)
+	versions[0].AuthorityEpoch++
+	check(staged, stageDigest, app.ErrSourceLifecycleConflict)
+	versions[0].AuthorityEpoch--
+	check(staged, stageDigest, nil)
+	if writes != 1 {
+		t.Fatalf("writes: %d", writes)
+	}
+	if err := guard.PublishTransfer(ctx, staged, versions, stageDigest, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	workspace.items[0].Digest = "another-preimage"
 	changedRefs := reserve()
 	workspace.items[0].SourceRefs = []string{"a", "b"}
 	if err := pages.CheckTransferClaim(ctx, changedRefs); !errors.Is(err, app.ErrRetirementPageStale) {

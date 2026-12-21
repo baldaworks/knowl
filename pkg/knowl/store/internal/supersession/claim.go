@@ -15,6 +15,12 @@ import (
 // Fence checks the live stored lease (it may have been renewed). Only received
 // work can be retired without replaying a staged publication.
 func Fence(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.WorkClaim, versions []citation.Version, stale, sqlite bool) error {
+	return GuardWrite(ctx, db, scan, claim, versions, stale, sqlite, "", nil)
+}
+
+// GuardWrite holds the database writer fence through the canonical write. Staged work
+// can be settled only after the caller has ruled out a committed receipt.
+func GuardWrite(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.WorkClaim, versions []citation.Version, stale, sqlite bool, digest string, write func() error) error {
 	d := claim.Descriptor
 	scope := d.Schema.Scope
 	if d.RetirementPage == nil || d.RetirementPage.Transfer == nil || strings.TrimSpace(claim.Lease.Token) == "" || app.ValidateGenericExecutionDescriptor(scope, d) != nil {
@@ -29,6 +35,23 @@ func Fence(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.Wor
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	status := knowl.StatusReceived
+	extra := ""
+	if digest != "" {
+		status = knowl.StatusApplying
+		extra = " AND plan_digest=$6"
+		// Serialize against reconciliation and source syncs on other connections.
+		if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle_authority SET epoch=epoch WHERE scope=$1`, scope); err != nil {
+			return err
+		}
+		if !sqlite {
+			for _, v := range versions {
+				if _, err := tx.ExecContext(ctx, `SELECT source_id FROM knowl_sources WHERE scope=$1 AND source_id=$2 FOR UPDATE`, scope, v.Successor.SourceID); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if !stale {
 		owners := d.RetirementPage.Transfer.Owners
 		if len(owners) != len(versions) {
@@ -54,7 +77,11 @@ func Fence(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.Wor
 			set = "status='committed',commit_generation='superseded-'||source_digest,work_lease_token='',work_lease_expires_at=''"
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE knowl_operations SET `+set+` WHERE scope=$1 AND operation_id=$2 AND work_lease_token=$3 AND execution_payload=$4 AND status=$5 AND `+expiry, scope, d.OperationID, claim.Lease.Token, payload, knowl.StatusReceived)
+	args := []any{scope, d.OperationID, claim.Lease.Token, payload, status}
+	if digest != "" {
+		args = append(args, digest)
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE knowl_operations SET `+set+` WHERE scope=$1 AND operation_id=$2 AND work_lease_token=$3 AND execution_payload=$4 AND status=$5 AND `+expiry+extra, args...)
 	if err != nil {
 		return err
 	}
@@ -63,6 +90,11 @@ func Fence(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.Wor
 	}
 	if stale {
 		if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET scan_cursor='',scan_round_matches=0,scan_complete=FALSE WHERE scope=$1 AND state IN ('superseded','retiring') AND EXISTS(SELECT 1 FROM knowl_retirement_operation_owners r WHERE r.scope=knowl_source_lifecycle.scope AND r.operation_id=$2 AND r.source_adapter=knowl_source_lifecycle.adapter AND r.source_id=knowl_source_lifecycle.source_id AND r.retirement_generation=knowl_source_lifecycle.retirement_generation)`, scope, d.OperationID); err != nil {
+			return err
+		}
+	}
+	if !stale && write != nil {
+		if err := write(); err != nil {
 			return err
 		}
 	}

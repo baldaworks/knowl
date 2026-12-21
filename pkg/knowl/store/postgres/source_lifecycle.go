@@ -589,3 +589,10 @@ func (store *Store) SaveTransferProgress(ctx context.Context, before knowl.Sourc
 func (store *Store) FenceTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, stale bool) error {
 	return supersession.Fence(ctx, store.db, scanExecution, claim, versions, stale, false)
 }
+
+func (store *Store) PublishTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, digest string, stale bool, write func() error) error {
+	if digest == "" || (!stale && write == nil) {
+		return app.ErrRetirementPlanInvalid
+	}
+	return supersession.GuardWrite(ctx, store.db, scanExecution, claim, versions, stale, false, digest, write)
+}
