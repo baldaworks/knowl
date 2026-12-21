@@ -592,6 +592,11 @@ func finishContractRun(t *testing.T, ctx context.Context, store app.SourceStateS
 	}
 	prepared := contractPreparedState(t, run.ID, run.Scope, run.SourceID, string(run.ID)+"-checkpoint", counts,
 		[]app.PreparedDocumentState{{Action: action, State: state}}, at)
+	finalizePreparedContract(t, ctx, store, run, prepared, generation, at)
+}
+
+func finalizePreparedContract(t *testing.T, ctx context.Context, store app.SourceStateStore, run knowl.SyncRun, prepared app.PreparedSyncState, generation string, at time.Time) {
+	t.Helper()
 	if _, err := store.PrepareSync(ctx, prepared); err != nil {
 		t.Fatalf("prepare helper run: %v", err)
 	}
@@ -602,7 +607,7 @@ func finishContractRun(t *testing.T, ctx context.Context, store app.SourceStateS
 	if _, err := store.MarkProjected(ctx, transition); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.FinalizeSync(ctx, app.SyncFinalization{RunID: run.ID, Scope: run.Scope, SourceID: run.SourceID, CandidateDigest: prepared.CandidateDigest, Generation: generation, Checkpoint: prepared.Checkpoint, Counts: counts, FinalizedAt: at.Add(2 * time.Second)}); err != nil {
+	if _, err := store.FinalizeSync(ctx, app.SyncFinalization{RunID: run.ID, Scope: run.Scope, SourceID: run.SourceID, CandidateDigest: prepared.CandidateDigest, Generation: generation, Checkpoint: prepared.Checkpoint, Counts: prepared.Counts, FinalizedAt: at.Add(2 * time.Second)}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -50,6 +50,10 @@ type Decision struct {
 	Selected knowl.AcceptedSource
 }
 
+// A Batch is transient. Before applying any decision, hold the authority
+// and source write locks and call supersession.CheckVersion in that same
+// transaction. A conflict invalidates every decision, including unchanged
+// references. Discard the batch and classify again from a fresh inventory.
 type Batch struct {
 	Version   Version
 	Decisions map[Occurrence]Decision

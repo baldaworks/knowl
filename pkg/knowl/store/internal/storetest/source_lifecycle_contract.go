@@ -33,6 +33,7 @@ type SourceLifecycleHarness struct {
 
 // RunSourceLifecycleContract verifies the backend-neutral exact-owner state machine.
 func RunSourceLifecycleContract(t *testing.T, harness SourceLifecycleHarness) {
+	t.Run("citations", func(t *testing.T) { checkCitations(t, harness) })
 	t.Run("handoff", func(t *testing.T) { checkHandoff(t, harness) })
 	t.Run("pending protection", func(t *testing.T) { checkPendingProtection(t, harness) })
 	t.Helper()
