@@ -847,7 +847,7 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			}
 			finishContractRun(t, ctx, h.Legacy, run, d, "projected", at.Add(6*time.Second))
 			if test == transferCase {
-				checkTransfer(t, h, schema, old, second, desired)
+				checkTransfer(t, h, schema, old, second, desired, d)
 				return
 			}
 			if test == exactCase {

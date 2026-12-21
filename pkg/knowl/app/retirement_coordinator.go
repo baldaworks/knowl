@@ -234,11 +234,15 @@ func (coordinator *SourceRetirementCoordinator) Advance(ctx context.Context) ([]
 	states = append(states, transfers...)
 	results := make([]SourceRetirementAdvanceResult, 0, len(states))
 	failures := make([]error, 0)
-	if recoveryErr != nil && !knownRetirementBlocker(recoveryErr) {
+	if recoveryErr != nil && provenanceBlocker(recoveryErr) == "" && !knownRetirementBlocker(recoveryErr) {
 		failures = append(failures, recoveryErr)
 	}
 	for _, state := range states {
 		result, advanceErr := coordinator.advanceOwner(ctx, state.Owner)
+		if code := provenanceBlocker(advanceErr); code != "" {
+			result.BlockerCode = code
+			advanceErr = nil
+		}
 		results = append(results, result)
 		if advanceErr != nil && !knownRetirementBlocker(advanceErr) {
 			failures = append(failures, fmt.Errorf("advance retirement %s/%s: %w", state.Owner.Adapter, state.Owner.SourceID, advanceErr))
@@ -663,4 +667,17 @@ func (coordinator *SourceRetirementCoordinator) reservePages(ctx context.Context
 		coordinator.wake(reservation.ID)
 	}
 	return nil
+}
+
+// Keep evidence failures local to their scope. I/O and cancellation must
+// still reach startup and the scheduler.
+func provenanceBlocker(err error) string {
+	var failure *CanonicalProvenanceFailure
+	if errors.As(err, &failure) {
+		switch failure.Cause {
+		case ErrSourceLifecycleUnowned, ErrCanonicalProvenanceMalformed, ErrCanonicalProvenanceLimit, ErrCanonicalProvenanceCursor:
+			return failure.Code
+		}
+	}
+	return ""
 }

@@ -10,19 +10,25 @@ import (
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
+const transferNext = "transfer-next"
+
 type transferWorkspace struct {
 	app.RetirementOperationContent
 
-	schema knowl.SchemaDocument
-	items  []app.CanonicalPageProvenance
+	blocked knowl.SourceOwner
+	schema  knowl.SchemaDocument
+	items   []app.CanonicalPageProvenance
 }
 
 func (w *transferWorkspace) Schema(context.Context, knowl.ScopeRef) (knowl.SchemaDocument, error) {
 	return w.schema, nil
 }
-func (w *transferWorkspace) PageProvenance(_ context.Context, _ knowl.ScopeRef, _ knowl.SourceOwner, cursor app.CanonicalProvenanceCursor, _ app.CanonicalProvenanceLimits) (app.CanonicalProvenancePage, error) {
+func (w *transferWorkspace) PageProvenance(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner, cursor app.CanonicalProvenanceCursor, _ app.CanonicalProvenanceLimits) (app.CanonicalProvenancePage, error) {
+	if owner == w.blocked {
+		return app.CanonicalProvenancePage{}, &app.CanonicalProvenanceFailure{Code: app.CanonicalProvenanceCodeRefUnowned, Cause: app.ErrSourceLifecycleUnowned}
+	}
 	if cursor == "" {
-		return app.CanonicalProvenancePage{NextCursor: "transfer-next", Items: w.items}, nil
+		return app.CanonicalProvenancePage{NextCursor: transferNext, Items: w.items}, nil
 	}
 	return app.CanonicalProvenancePage{EOF: true, Authoritative: true}, nil
 }
@@ -31,7 +37,7 @@ func (w *transferWorkspace) RetirementProjectionPending(context.Context, knowl.S
 	return false, nil
 }
 
-func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDocument, first, second knowl.SourceOwner, desired []app.DesiredSourceOwner) {
+func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDocument, first, second knowl.SourceOwner, desired []app.DesiredSourceOwner, document knowl.DocumentState) {
 	t.Helper()
 	ctx := t.Context()
 	scope := schema.Scope
@@ -46,14 +52,37 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if err != nil {
 		t.Fatal(err)
 	}
+	workspace.blocked = second
+	results, err := coordinator.Advance(ctx)
+	if err != nil || len(results) != 2 || results[0].Reserved != 1 || results[1].BlockerCode != app.SourceLifecycleUnownedCode {
+		t.Errorf("scoped blocker: %+v %v", results, err)
+	}
+	if requireLifecycle(t, ctx, h.Store, scope, second).ScanCursor != "" {
+		t.Fatal("skipped blocked page")
+	}
+	workspace.blocked = knowl.SourceOwner{}
 	var id knowl.OperationID
 	for _, owner := range []knowl.SourceOwner{first, second} {
-		result, err := coordinator.AdvanceOwner(ctx, owner)
-		if err != nil || result.Reserved != 1 {
-			t.Fatalf("reserve: %+v %v", result, err)
+		if owner == second {
+			repeat := newContractRun(scope, document.SourceID, "transfer-repeat", document.UpdatedAt.Add(time.Minute))
+			if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: repeat, Type: knowl.SourceTypeFilesystem}); err != nil {
+				t.Fatal(err)
+			}
+			document.LastSeenRunID = repeat.ID
+			finishContractRun(t, ctx, h.Legacy, repeat, document, "transfer-new-generation", repeat.StartedAt.Add(time.Second))
+			if state := requireLifecycle(t, ctx, h.Store, scope, first); state.ScanCursor != transferNext {
+				t.Error("same inventory reset progress")
+			}
+			if result, err := coordinator.AdvanceOwner(ctx, first); err != nil || !result.DiscoveryEOF || result.Reserved != 0 {
+				t.Errorf("no progress after identical inventory: %+v %v", result, err)
+			}
+			result, err := coordinator.AdvanceOwner(ctx, owner)
+			if err != nil || result.Reserved != 1 {
+				t.Fatalf("reserve: %+v %v", result, err)
+			}
 		}
 		state := requireLifecycle(t, ctx, h.OpenPeer(t), scope, owner)
-		if state.ScanCursor != "transfer-next" || state.ScanRoundMatches != 1 {
+		if state.ScanCursor != transferNext || state.ScanRoundMatches != 1 {
 			t.Fatalf("lost cursor: %+v", state)
 		}
 		rows, err := records.RetirementOperations(ctx, app.RetirementOperationReadRequest{Scope: scope, Owner: owner, RetirementGeneration: state.RetirementGeneration, Limit: 2})

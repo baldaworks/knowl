@@ -464,6 +464,9 @@ func (store *Store) FinalizeSync(ctx context.Context, finalization app.SyncFinal
 		return knowl.SyncRun{}, err
 	}
 	now := app.SourceTransitionTime(finalization.FinalizedAt, run.StartedAt, run.UpdatedAt, run.CompletedAt)
+	if err := supersession.InvalidateChanged(ctx, tx, run); err != nil {
+		return knowl.SyncRun{}, err
+	}
 	for _, item := range candidates {
 		deleted := item.action == string(app.SyncDocumentTombstone)
 		_, err = sourceExec(ctx, tx, `INSERT INTO knowl_source_documents (scope, source_id, document_id, revision, accepted_source, maintenance_revision, maintenance_operation_id, maintenance_generation, mirror_path, mirror_digest, last_seen_run_id, deleted, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

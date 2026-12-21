@@ -19,9 +19,16 @@ type transferStore interface {
 }
 
 func transferDescriptor(scope knowl.ScopeRef, page CanonicalPageProvenance, versions []citation.Version) knowl.RetirementPageExecutionDescriptor {
+	// The operation identifies verified content. Each authorization still
+	// fences against the complete live run version.
+	versions = slices.Clone(versions)
 	owners := make([]knowl.SourceOwner, len(versions))
 	for i, v := range versions {
 		owners[i] = v.Predecessor
+		versions[i].CurrentRun = ""
+		versions[i].ContentGeneration = ""
+		versions[i].CandidateDigest = ""
+		versions[i].Checkpoint = ""
 	}
 	encoded, _ := json.Marshal([]any{"knowl.transfer.v1", scope, page.ID, page.Digest, page.SourceRefs, versions})
 	fingerprint := sha256.Sum256(encoded)
