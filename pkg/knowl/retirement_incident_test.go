@@ -47,6 +47,7 @@ func TestVerifiedHandoffWithThreeFailedDocuments(t *testing.T) {
 }
 
 type incidentStore interface {
+	Close() error
 	app.SourceStateStore
 	app.SearchIndex
 	app.OperationStore
@@ -61,10 +62,10 @@ func testLegacyIncident(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	runIncident(t, mode, store, dbPath)
+	runIncident(t, mode, store, dbPath, func() (incidentStore, error) { return sqlite.Open(t.Context(), dbPath) })
 }
 
-func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) {
+func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, reopen func() (incidentStore, error)) {
 	protect := mode == "protect"
 	handoff := mode == "handoff" || mode == incidentPublishMode
 	ctx := t.Context()
@@ -243,7 +244,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 			t.Fatal(err)
 		}
 		if mode == incidentPublishMode {
-			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired)
+			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
 			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)

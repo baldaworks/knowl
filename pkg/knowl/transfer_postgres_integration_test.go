@@ -19,5 +19,5 @@ func TestPostgresTransferPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	runIncident(t, incidentPublishMode, store, "")
+	runIncident(t, incidentPublishMode, store, "", func() (incidentStore, error) { return postgres.Open(t.Context(), dsn) })
 }

@@ -3,6 +3,7 @@ package knowl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,7 +55,7 @@ func (i *interruptedIndex) Project(ctx context.Context, c domain.ContentCommit) 
 	}
 	return nil
 }
-func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner) {
+func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
 	t.Helper()
 	ctx := t.Context()
 	ids, err := store.ResumeReady(ctx, testScope, 20)
@@ -142,24 +143,68 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != newer {
 		t.Fatal("stale write", err)
 	}
+	setDesired := func(next []app.DesiredSourceOwner) {
+		t.Helper()
+		authority, err := store.SourceLifecycleAuthority(ctx, testScope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileSourceLifecycles(ctx, app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: next, AuthorityGeneration: app.SourceLifecycleGeneration(next), ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: authority.UpdatedAt.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withdrawn := slices.Clone(desired)
+	withdrawn[0].Supersedes = nil
 	pauseClaim := staged(paused)
 	reviewer.calls = 0
 	var digest string
-	write := committer.commit
 	writes := 0
-	committer.commit = func(ctx context.Context, request retirementcommit.Request) (domain.ContentCommit, error) {
-		writes++
-		if writes == 1 {
-			return domain.ContentCommit{}, app.ErrWorkLeaseConflict
-		}
-		return write(ctx, request)
-	}
+	root := content.Root()
+	var expires time.Time
 	for i := range 4 {
+		if i > 0 {
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = reopen()
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened := store
+			t.Cleanup(func() { _ = opened.Close() })
+			content, err = newMaintenanceTestContent(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fence = newHostApplyCoordinator()
+			if err := bindMaintenanceTest(content, store, fence); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := content.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			committer, err = newHostRetirementCommitter(fence, store, content.Workspace, content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index.SearchIndex = store
+			reviewer.content = content
+			time.Sleep(time.Until(expires) + 10*time.Millisecond)
+		}
+		write := committer.commit
+		committer.commit = func(ctx context.Context, request retirementcommit.Request) (domain.ContentCommit, error) {
+			writes++
+			if writes == 1 {
+				return domain.ContentCommit{}, app.ErrWorkLeaseConflict
+			}
+			return write(ctx, request)
+		}
 		pages, e := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
 		if e != nil {
 			t.Fatal(e)
 		}
-		claim := incidentClaim(t, store, id, "transfer")
+		blocked = pages
+		claim := incidentClaim(t, store, id, fmt.Sprintf("transfer-%d", i))
 		result, runErr := pages.RunToTerminal(ctx, claim)
 		if i < 3 {
 			wantErr := app.ErrProjection
@@ -169,7 +214,11 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 			if !errors.Is(runErr, wantErr) || result.Operation.Status == domain.StatusCommitted {
 				t.Fatalf("premature completion %v %v", result.Operation.Status, runErr)
 			}
-			if err := store.ReleaseClaim(ctx, testScope, id, claim.Lease.Token); err != nil {
+			if i == 1 {
+				setDesired(withdrawn)
+			}
+			expires = time.Now().Add(200 * time.Millisecond)
+			if err := store.RenewClaim(ctx, testScope, id, claim.Lease.Token, domain.WorkLease{Token: claim.Lease.Token, ExpiresAt: expires}); err != nil {
 				t.Fatal(err)
 			}
 		} else if runErr != nil || result.Operation.Status != domain.StatusCommitted {
@@ -184,19 +233,7 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 		}
 		digest = current[0].Digest
 	}
-	setDesired := func(next []app.DesiredSourceOwner) {
-		t.Helper()
-		authority, err := store.SourceLifecycleAuthority(ctx, testScope)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.ReconcileSourceLifecycles(ctx, app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: next, AuthorityGeneration: app.SourceLifecycleGeneration(next), ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: authority.UpdatedAt.Add(time.Minute)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	withdrawn := slices.Clone(desired)
-	withdrawn[0].Supersedes = nil
-	setDesired(withdrawn)
+
 	if _, err := blocked.RunToTerminal(ctx, pauseClaim); !errors.Is(err, app.ErrSourceLifecycleConflict) {
 		t.Fatalf("withdrawn stage: %v", err)
 	}
