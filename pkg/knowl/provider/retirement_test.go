@@ -99,3 +99,21 @@ func testRetirementInput() knowl.RetirementInput {
 		Limits:   app.DefaultReadLimits(),
 	}
 }
+
+func TestReviewTransfer(t *testing.T) {
+	input := testRetirementInput()
+	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "old", Evidence: input.Evidence[0], MaxBytes: 1 << 20}
+	for _, ref := range []string{in.Evidence.SourceRef, "foreign"} {
+		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": []string{ref}, "edits": []map[string]string{{"path": in.Path, "expected_digest": in.Digest, "content": "updated span"}}})
+		var captured string
+		m, err := newRuntimeMaintainer(&fakeRuntimeFactory{agent: newCapturingOutputAgent(t, &captured, string(out))}, providerFailureClass, t.TempDir(), runtimeMaintainerOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		got, err := m.ReviewTransfer(t.Context(), in)
+		if ref == in.Evidence.SourceRef && (err != nil || got != "updated span") || ref != in.Evidence.SourceRef && err == nil {
+			t.Fatal(got, err)
+		}
+	}
+}

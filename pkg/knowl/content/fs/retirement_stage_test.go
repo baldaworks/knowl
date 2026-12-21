@@ -667,3 +667,20 @@ func TestWorkspaceRetirementPreservesAcceptedInlineWithoutGrantingRemoval(t *tes
 		})
 	}
 }
+
+func TestTransferDisallowsDeleteAndAllowsRetainedCitation(t *testing.T) {
+	workspace, plan, _ := retirementDeleteFixture(t)
+	plan.Retirement.TransferProof = plan.Retirement.PageDigest
+	if _, err := workspace.StagePlan(t.Context(), plan); !errors.Is(err, ErrPlanConflict) {
+		t.Fatal(err)
+	}
+	pages, err := workspace.ReadPages(t.Context(), testScope, []knowl.PageID{testPageOneID}, app.DefaultReadLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.SourceRefs = pages[0].SourceRefs
+	plan.Edits = []knowl.FileEdit{{Action: knowl.SourceMutationWrite, Path: testPageOnePath, ExpectedDigest: plan.Retirement.PageDigest, Content: validWorkspacePage(testPageOneID, "One", plan.SourceRefs[0], "retained")}}
+	if _, err := workspace.StagePlan(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+}

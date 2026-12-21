@@ -534,6 +534,9 @@ func validatePlanRetirementBoundary(plan knowl.ValidatedEditPlan) error {
 		}
 		return nil
 	}
+	if plan.Retirement.TransferProof != "" && (len(plan.Edits) != 1 || fileEditAction(plan.Edits[0]) != knowl.SourceMutationWrite) {
+		return ErrPlanConflict
+	}
 	if app.ValidateRetirementPlanContext(plan.Retirement) != nil || plan.Scope != plan.Retirement.Scope || plan.RequiredSourceRef != "" {
 		return ErrPlanConflict
 	}
@@ -570,7 +573,7 @@ func sameRetirementContext(left, right *knowl.RetirementPlanContext) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.Scope == right.Scope && left.PageID == right.PageID && left.PagePath == right.PagePath && left.PageDigest == right.PageDigest &&
+	return left.TransferProof == right.TransferProof && left.Scope == right.Scope && left.PageID == right.PageID && left.PagePath == right.PagePath && left.PageDigest == right.PageDigest &&
 		left.AuthorityGeneration == right.AuthorityGeneration && left.AuthorityEpoch == right.AuthorityEpoch && slices.Equal(left.Owners, right.Owners)
 }
 

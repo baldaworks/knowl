@@ -56,7 +56,7 @@ type RetirementCommitter interface {
 // ValidateRetirementPlanContext validates the bounded exact page and owner
 // authority encoded in a plan or authenticated stage.
 func ValidateRetirementPlanContext(retirement *knowl.RetirementPlanContext) error {
-	if retirement == nil || strings.TrimSpace(string(retirement.Scope)) == "" || retirement.PageID == "" ||
+	if retirement == nil || (retirement.TransferProof != "" && !validExecutionDigest(retirement.TransferProof)) || strings.TrimSpace(string(retirement.Scope)) == "" || retirement.PageID == "" ||
 		retirement.PagePath != "wiki/"+string(retirement.PageID)+".md" || !validExecutionDigest(retirement.PageDigest) ||
 		!validExecutionDigest(retirement.AuthorityGeneration) || retirement.AuthorityEpoch == 0 ||
 		len(retirement.Owners) == 0 || len(retirement.Owners) > maxDesiredSourceOwners {
@@ -84,6 +84,9 @@ func ValidateRetirementPlanContext(retirement *knowl.RetirementPlanContext) erro
 func RevalidateRetirementStage(ctx context.Context, lifecycles SourceLifecycleReader, staged knowl.StagedChange) error {
 	if err := contextErr(ctx); err != nil {
 		return err
+	}
+	if staged.Retirement != nil && staged.Retirement.TransferProof != "" {
+		return ErrRetirementLifecycleConflict
 	}
 	if lifecycles == nil || strings.TrimSpace(staged.OperationID) == "" || !validExecutionDigest(staged.Digest) || ValidateRetirementPlanContext(staged.Retirement) != nil {
 		return ErrRetirementLifecycleConflict
