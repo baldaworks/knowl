@@ -43,8 +43,7 @@ var (
 // SourceLifecycleStore owns durable state for exact adapter-qualified owners.
 type SourceLifecycleStore interface {
 	ReconcileSourceLifecycles(ctx context.Context, request SourceLifecycleReconcileRequest) error
-	SourceLifecycleAuthority(ctx context.Context, scope knowl.ScopeRef) (knowl.SourceLifecycleAuthority, error)
-	SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error)
+	SourceLifecycleReader
 	SourceLifecycles(ctx context.Context, scope knowl.ScopeRef, options SourceLifecycleListOptions) ([]knowl.SourceLifecycle, error)
 	MarkSourceLifecycleReady(ctx context.Context, update SourceLifecycleReadyUpdate) (knowl.SourceLifecycle, error)
 	UpdateSourceRetirement(ctx context.Context, update SourceRetirementUpdate) (knowl.SourceLifecycle, error)
@@ -53,8 +52,9 @@ type SourceLifecycleStore interface {
 
 // DesiredSourceOwner binds one desired exact owner to its normalized config digest.
 type DesiredSourceOwner struct {
-	Owner        knowl.SourceOwner `json:"owner"`
-	ConfigDigest string            `json:"config_digest"`
+	Supersedes   []knowl.SourceOwner `json:"supersedes,omitempty"`
+	Owner        knowl.SourceOwner   `json:"owner"`
+	ConfigDigest string              `json:"config_digest"`
 }
 
 // SourceLifecycleReconcileRequest is one bounded desired-source inventory generation.
@@ -157,6 +157,9 @@ func NormalizeSourceLifecycleReconcile(request SourceLifecycleReconcileRequest) 
 			return SourceLifecycleReconcileRequest{}, ErrSourceLifecycleInvalid
 		}
 		seen[desired.Owner] = struct{}{}
+	}
+	if err := NormalizeSupersedes(normalized.Desired); err != nil {
+		return SourceLifecycleReconcileRequest{}, err
 	}
 	sort.Slice(normalized.Desired, func(i, j int) bool {
 		left, right := normalized.Desired[i].Owner, normalized.Desired[j].Owner

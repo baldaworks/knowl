@@ -96,7 +96,7 @@ func TestSQLiteSourceLifecycleMigrationBootstrapsAndPreservesLegacyRows(t *testi
 	}
 	operationKey, operationMeta := executionFixture(lifecycleMigrationScope, lifecycleMigrationSource, now)
 	operationID := storetest.InsertLegacyReservation(t, db, operationKey, operationMeta, timestamp)
-	if _, err := provider.UpTo(ctx, 28); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db}

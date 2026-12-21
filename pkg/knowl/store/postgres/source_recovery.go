@@ -8,6 +8,7 @@ import (
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/readywork"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -24,6 +25,8 @@ func (store *Store) OrphanSourceOperations(ctx context.Context, request app.Orph
  FROM knowl_operations AS operation
  WHERE scope = ? AND work_kind = ? AND source_adapter IN ('wiki-filesystem', 'git', 'llms-txt')
  AND configured_source_id <> '' AND operation_id COLLATE "C" > ?
+ AND NOT EXISTS (SELECT 1 FROM knowl_source_supersession AS binding WHERE binding.scope = operation.scope
+  AND binding.predecessor_adapter = operation.source_adapter AND binding.predecessor_id = operation.configured_source_id)
  AND NOT EXISTS (SELECT 1 FROM knowl_source_lifecycle AS lifecycle WHERE lifecycle.scope = operation.scope
   AND lifecycle.adapter = operation.source_adapter AND lifecycle.source_id = operation.configured_source_id)
  ORDER BY operation_id COLLATE "C" LIMIT ?`, request.Scope, knowl.WorkSourceMaintenance, request.After, request.Limit)
@@ -110,6 +113,9 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return knowl.SourceLifecycle{}, err
+	}
+	if err := supersession.Guard(ctx, tx, request.Scope, request.Owner); err != nil {
 		return knowl.SourceLifecycle{}, err
 	}
 	var configuredID knowl.SourceID

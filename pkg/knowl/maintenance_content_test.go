@@ -277,6 +277,10 @@ func (reader maintenanceReadFailure) SourceLifecycleAuthority(ctx context.Contex
 	}
 	return reader.SourceLifecycleReader.SourceLifecycleAuthority(ctx, scope)
 }
+func (reader maintenanceReadFailure) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return false, nil
+}
+
 func (reader maintenanceReadFailure) SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {
 	return knowl.SourceLifecycle{}, reader.failure
 }

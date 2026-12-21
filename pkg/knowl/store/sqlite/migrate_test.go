@@ -35,7 +35,7 @@ func TestMigrateSQLiteLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34}
+	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35}
 	if len(result.Steps) != len(versions) {
 		t.Fatalf("Up steps=%+v", result.Steps)
 	}
@@ -152,6 +152,9 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 	if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
+		t.Fatal(err)
+	}
 	db := migrationTestDB(t, path)
 	checkLegacy := storetest.LegacySync(t, db)
 	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER interrupt_migration BEFORE INSERT ON goose_db_version WHEN NEW.version_id=34 BEGIN SELECT RAISE(ABORT,'secret-driver-text'); END`); err != nil {
@@ -174,7 +177,7 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err = Migrate(t.Context(), path, knowl.MigrationUp)
-	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 34}}) {
+	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 34}, {Stream: migrationTestStream, Version: 35}}) {
 		t.Fatalf("retry: %+v %v", result, err)
 	}
 	checkLegacy()
@@ -186,7 +189,7 @@ func TestMigrateSQLitePartialProgress(t *testing.T) {
 	if _, err := Migrate(t.Context(), path, knowl.MigrationUp); err != nil {
 		t.Fatal(err)
 	}
-	for range 11 {
+	for range 12 {
 		if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +316,7 @@ func TestPreviewServingChunksUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		var ok bool
-		if err = db.QueryRowContext(ctx, `SELECT instr(sql,'llms-txt')>0 AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks') FROM sqlite_schema WHERE name='knowl_source_lifecycle'`).Scan(&ok); err != nil || !ok {
+		if err = db.QueryRowContext(ctx, `SELECT instr(sql,'llms-txt')>0 AND NOT EXISTS(SELECT 1 FROM knowl_source_supersession) AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks') FROM sqlite_schema WHERE name='knowl_source_lifecycle'`).Scan(&ok); err != nil || !ok {
 			t.Fatalf("schema converged=%v: %v", ok, err)
 		}
 	}

@@ -97,6 +97,9 @@ func RevalidateRetirementStage(ctx context.Context, lifecycles SourceLifecycleRe
 		return errors.Join(ErrRetirementLifecycleConflict, err)
 	}
 	for _, authorized := range retirement.Owners {
+		if err := checkRetirementProtection(ctx, lifecycles, retirement.Scope, authorized.Owner); err != nil {
+			return err
+		}
 		state, stateErr := lifecycles.SourceLifecycle(ctx, retirement.Scope, authorized.Owner)
 		if ctxErr := retirementContextError(ctx, stateErr); ctxErr != nil {
 			return ctxErr
@@ -549,4 +552,12 @@ func retirementUnitFailure(pagePath, target, code string, cause error) error {
 		return errors.Join(cause, ErrMaintenanceDiagnosticInvalid)
 	}
 	return &RetirementUnitError{Code: code, Diagnostics: diagnostics, Cause: cause}
+}
+
+func checkRetirementProtection(ctx context.Context, reader SourceLifecycleReader, scope knowl.ScopeRef, owner knowl.SourceOwner) error {
+	protected, err := reader.SourceProtected(ctx, scope, owner)
+	if err != nil || protected {
+		return errors.Join(ErrRetirementLifecycleConflict, err)
+	}
+	return nil
 }

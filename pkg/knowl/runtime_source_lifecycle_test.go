@@ -23,6 +23,7 @@ type recordingSourceLifecycleStore struct {
 
 const (
 	runtimeLifecycleGitRef   = "main"
+	runtimeLifecycleRemote   = "https://example.test/wiki.git"
 	runtimeLifecycleSourceID = domain.SourceID("same")
 )
 
@@ -33,6 +34,10 @@ func (store *recordingSourceLifecycleStore) ReconcileSourceLifecycles(_ context.
 
 func (store *recordingSourceLifecycleStore) SourceLifecycleAuthority(context.Context, domain.ScopeRef) (domain.SourceLifecycleAuthority, error) {
 	return store.authority, nil
+}
+
+func (*recordingSourceLifecycleStore) SourceProtected(_ context.Context, _ domain.ScopeRef, owner domain.SourceOwner) (bool, error) {
+	return false, nil
 }
 
 func (*recordingSourceLifecycleStore) SourceLifecycle(context.Context, domain.ScopeRef, domain.SourceOwner) (domain.SourceLifecycle, error) {
@@ -64,7 +69,7 @@ func TestReconcileConfiguredSourceLifecyclesUsesExactBoundedInventory(t *testing
 	}}
 	sources := []domain.Source{
 		{ID: "z-disabled", Type: domain.SourceTypeFilesystem, Enabled: false, Config: domain.SourceConfig{Filesystem: &domain.FilesystemSourceConfig{Root: "/source/z"}}, ConfigDigest: strings.Repeat("b", 64)},
-		{ID: runtimeLifecycleSourceID, Type: domain.SourceTypeGit, Enabled: true, Config: domain.SourceConfig{Git: &domain.GitSourceConfig{Remote: "https://example.test/wiki.git", Ref: runtimeLifecycleGitRef}}, ConfigDigest: strings.Repeat("a", 64)},
+		{ID: runtimeLifecycleSourceID, Type: domain.SourceTypeGit, Enabled: true, Config: domain.SourceConfig{Git: &domain.GitSourceConfig{Remote: runtimeLifecycleRemote, Ref: runtimeLifecycleGitRef}}, ConfigDigest: strings.Repeat("a", 64)},
 	}
 
 	err := reconcileConfiguredSourceLifecycles(context.Background(), store, scope, sources, at)
@@ -124,7 +129,7 @@ func TestNewPersistsAdapterReplacementBeforeSourceRecovery(t *testing.T) {
 	newConfig := oldConfig
 	newConfig.Sources = []domain.Source{{
 		ID: runtimeLifecycleSourceID, Type: domain.SourceTypeGit, Enabled: true,
-		Config: domain.SourceConfig{Git: &domain.GitSourceConfig{Remote: "https://example.test/wiki.git", Ref: runtimeLifecycleGitRef}},
+		Config: domain.SourceConfig{Git: &domain.GitSourceConfig{Remote: runtimeLifecycleRemote, Ref: runtimeLifecycleGitRef}},
 	}}
 	host, err := New(ctx, Options{Config: newConfig, Maintainer: provider.Fixture{}})
 	if err != nil {
@@ -155,5 +160,68 @@ func TestNewPersistsAdapterReplacementBeforeSourceRecovery(t *testing.T) {
 	if retirement.Owner != oldState.Owner || retirement.State != domain.SourceLifecycleRetiring ||
 		retirement.RetirementGeneration != oldState.RetirementGeneration || retirement.Readiness.Ready {
 		t.Fatalf("runtime retirement status = %#v", retirement)
+	}
+}
+
+func TestSupersedesStartupReplayAndInvalidGraph(t *testing.T) {
+	ctx := t.Context()
+	cfg := DefaultConfig()
+	cfg.Workspace = t.TempDir()
+	cfg.StorePath = filepath.Join(cfg.Workspace, "startup.sqlite")
+	old := domain.SourceOwner{Adapter: domain.SourceAdapterFilesystem, SourceID: runtimeLifecycleSourceID}
+	missing := domain.SourceOwner{Adapter: domain.SourceAdapterFilesystem, SourceID: "old-docs"}
+	successor := domain.SourceOwner{Adapter: domain.SourceAdapterGit, SourceID: runtimeLifecycleSourceID}
+	cfg.Sources = []domain.Source{{ID: old.SourceID, Type: domain.SourceTypeFilesystem, Enabled: true, Config: domain.SourceConfig{Filesystem: &domain.FilesystemSourceConfig{Root: t.TempDir()}}}}
+	normalized, err := cfg.normalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func() {
+		t.Helper()
+		host, err := New(ctx, Options{Config: cfg, Maintainer: provider.Fixture{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = host.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start()
+	cfg.Sources = []domain.Source{{ID: successor.SourceID, Type: domain.SourceTypeGit, Enabled: true, Supersedes: []domain.SourceOwner{old, missing}, Config: domain.SourceConfig{Git: &domain.GitSourceConfig{Remote: runtimeLifecycleRemote, Ref: runtimeLifecycleGitRef}}}}
+	start()
+	peer, err := sqlite.Open(ctx, cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = peer.Close() })
+	read := func() domain.SourceLifecycle {
+		t.Helper()
+		for _, owner := range []domain.SourceOwner{old, missing} {
+			if ok, err := peer.SourceProtected(ctx, normalized.Scope, owner); err != nil || !ok {
+				t.Fatalf("protection lost %v: %v", owner, err)
+			}
+		}
+		if _, err := peer.SourceLifecycle(ctx, normalized.Scope, missing); !errors.Is(err, app.ErrSourceLifecycleUnowned) {
+			t.Fatalf("synthetic owner: %v", err)
+		}
+		state, err := peer.SourceLifecycle(ctx, normalized.Scope, old)
+		if err != nil || state.State != domain.SourceLifecycleRetiring {
+			t.Fatalf("old state: %#v %v", state, err)
+		}
+		return state
+	}
+	before := read()
+	cfg.Sources[0].Supersedes = []domain.SourceOwner{missing, old}
+	start()
+	if after := read(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("startup reordered bindings changed lifecycle: %#v", after)
+	}
+	cfg.Sources[0].Supersedes = []domain.SourceOwner{successor}
+	if host, err := New(ctx, Options{Config: cfg, Maintainer: provider.Fixture{}}); err == nil {
+		_ = host.Stop(ctx)
+		t.Fatal("accepted self link")
+	}
+	if after := read(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("invalid graph changed lifecycle: %#v", after)
 	}
 }

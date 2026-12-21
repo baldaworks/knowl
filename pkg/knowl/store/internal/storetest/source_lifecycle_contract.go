@@ -29,6 +29,7 @@ type SourceLifecycleHarness struct {
 
 // RunSourceLifecycleContract verifies the backend-neutral exact-owner state machine.
 func RunSourceLifecycleContract(t *testing.T, harness SourceLifecycleHarness) {
+	t.Run("pending protection", func(t *testing.T) { checkPendingProtection(t, harness) })
 	t.Helper()
 	ctx := context.Background()
 	base := time.Unix(1_800_000_000, 0).UTC()
@@ -714,4 +715,63 @@ func requireLifecycle(t *testing.T, ctx context.Context, store app.SourceLifecyc
 
 func isLifecycleConflict(harness SourceLifecycleHarness, err error) bool {
 	return errors.Is(err, app.ErrSourceLifecycleConflict) || harness.IsConflict != nil && harness.IsConflict(err)
+}
+
+func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
+	ctx := t.Context()
+	scope := h.Scope + "_pending"
+	git := knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "pending-source"}
+	old := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "pending-source"}
+	absent := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "absent"}
+	req := app.SourceLifecycleReconcileRequest{Scope: scope, UpdatedAt: time.Now().UTC(), Desired: []app.DesiredSourceOwner{{Owner: old, ConfigDigest: strings.Repeat("a", 64)}}}
+	first := reconcileLifecycle(t, ctx, h.Store, req)
+	req.ExpectedAuthorityEpoch = first.Epoch
+	req.Desired[0].Owner = git
+	req.UpdatedAt = req.UpdatedAt.Add(time.Second)
+	second := reconcileLifecycle(t, ctx, h.Store, req)
+	req.ExpectedAuthorityEpoch = second.Epoch
+	req.Desired[0].Supersedes = []knowl.SourceOwner{old, absent}
+	req.UpdatedAt = req.UpdatedAt.Add(time.Second)
+	pending := reconcileLifecycle(t, ctx, h.Store, req)
+	if pending.Epoch != second.Epoch+1 || pending.Generation != second.Generation {
+		t.Fatal("binding-only change must advance epoch")
+	}
+	req.Desired[0].Supersedes = []knowl.SourceOwner{absent, old}
+	peer := h.OpenPeer(t)
+	if replay := reconcileLifecycle(t, ctx, peer, req); replay.Epoch != pending.Epoch {
+		t.Fatal("epoch changed on replay")
+	}
+	verify := func(want bool) {
+		t.Helper()
+		for _, who := range []knowl.SourceOwner{old, absent} {
+			if got, err := peer.SourceProtected(ctx, scope, who); err != nil || got != want {
+				t.Fatalf("protected=%t err=%v", got, err)
+			}
+			if got, err := peer.SourceProtected(ctx, h.Scope, who); err != nil || got {
+				t.Fatalf("other scope protected=%t err=%v", got, err)
+			}
+		}
+	}
+	verify(true)
+	if _, err := peer.SourceLifecycle(ctx, scope, absent); !errors.Is(err, app.ErrSourceLifecycleUnowned) {
+		t.Fatal("fabricated lifecycle")
+	}
+	req.Desired[0].Supersedes = nil
+	req.AuthorityGeneration = pending.Generation
+	if err := h.Store.ReconcileSourceLifecycles(ctx, req); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("stale change: %v", err)
+	}
+	req.ExpectedAuthorityEpoch = pending.Epoch
+	req.UpdatedAt = req.UpdatedAt.Add(time.Second)
+	req.UpdatedAt = req.UpdatedAt.Add(-time.Hour)
+	if err := h.Store.ReconcileSourceLifecycles(ctx, req); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("stale timestamp: %v", err)
+	}
+	verify(true)
+	req.UpdatedAt = req.UpdatedAt.Add(time.Hour)
+	canceled := reconcileLifecycle(t, ctx, h.Store, req)
+	verify(false)
+	if canceled.Epoch != pending.Epoch+1 {
+		t.Fatal("cancel did not advance epoch")
+	}
 }

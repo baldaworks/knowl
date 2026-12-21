@@ -127,6 +127,10 @@ func (reader retirementLiveLifecycleFixture) SourceLifecycleAuthority(ctx contex
 	return reader.fixture.authority, nil
 }
 
+func (reader retirementLiveLifecycleFixture) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return false, nil
+}
+
 func (reader retirementLiveLifecycleFixture) SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {
 	if err := ctx.Err(); err != nil {
 		return knowl.SourceLifecycle{}, err
@@ -149,6 +153,10 @@ func (fixture retirementLifecycleFixture) SourceLifecycleAuthority(ctx context.C
 		fixture.afterAuthority()
 	}
 	return fixture.authority, nil
+}
+
+func (fixture retirementLifecycleFixture) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return false, nil
 }
 
 func (fixture retirementLifecycleFixture) SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {

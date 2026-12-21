@@ -27,6 +27,21 @@ const incidentRetainedFacts = "Current Git runtime fact. Accepted application fa
 // Synthetic facts reproduce the original identities without copying incident
 // content. The only canonical cleanup runs through normal retirement publication.
 func TestLegacyFilesystemIncidentAutomaticallyRetiresAndRetriesThreeDocuments(t *testing.T) {
+	t.Run("ordinary", func(t *testing.T) { testLegacyIncident(t, false) })
+	t.Run("protected after staging", func(t *testing.T) { testLegacyIncident(t, true) })
+}
+
+type incidentProtectionCommitter struct {
+	app.RetirementCommitter
+	protect func()
+}
+
+func (c incidentProtectionCommitter) RunRetirementApply(ctx context.Context, staged domain.StagedChange, prepare func(context.Context) (bool, error), complete func(context.Context, domain.ContentCommit) error) (domain.ContentCommit, error) {
+	c.protect()
+	return c.RetirementCommitter.RunRetirementApply(ctx, staged, prepare, complete)
+}
+
+func testLegacyIncident(t *testing.T, protect bool) {
 	ctx := t.Context()
 	content, err := newMaintenanceTestContent(t.TempDir())
 	if err != nil {
@@ -147,7 +162,25 @@ func TestLegacyFilesystemIncidentAutomaticallyRetiresAndRetriesThreeDocuments(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pages, err := app.NewRetirementPageService(content, store, store, store, committer, maintainer, app.RetirementPageOptions{})
+	var publisher app.RetirementCommitter = committer
+	if protect {
+		publisher = incidentProtectionCommitter{committer, func() {
+			release, err := fence.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			live, err := store.SourceLifecycleAuthority(ctx, testScope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desired[0].Supersedes = []domain.SourceOwner{legacyOwner}
+			if err := store.ReconcileSourceLifecycles(ctx, app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: desired, AuthorityGeneration: app.SourceLifecycleGeneration(desired), ExpectedAuthorityEpoch: live.Epoch, UpdatedAt: at.Add(2 * time.Minute)}); err != nil {
+				t.Fatal(err)
+			}
+		}}
+	}
+	pages, err := app.NewRetirementPageService(content, store, store, store, publisher, maintainer, app.RetirementPageOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +198,26 @@ func TestLegacyFilesystemIncidentAutomaticallyRetiresAndRetriesThreeDocuments(t 
 	work, err := store.RetirementOperations(ctx, app.RetirementOperationReadRequest{Scope: testScope, Owner: legacyOwner, RetirementGeneration: recovered.RetirementGeneration, Limit: 10})
 	if err != nil || len(work.Items) != 2 {
 		t.Fatalf("retirement units = %#v, %v", work, err)
+	}
+	if protect {
+		before := mustReadHierarchyFile(t, content, incidentPagePath)
+		obsolete := mustReadHierarchyFile(t, content, "wiki/concepts/obsolete-filesystem.md")
+		for _, item := range work.Items {
+			_, runErr := pages.RunToTerminal(ctx, incidentClaim(t, store, item.Operation.ID, "protect"))
+			if !errors.Is(runErr, app.ErrRetirementLifecycleConflict) {
+				t.Fatalf("stale publication: %v", runErr)
+			}
+		}
+		if ok, err := store.SourceProtected(ctx, testScope, legacyOwner); !ok || err != nil {
+			t.Fatalf("not protected: %v", err)
+		}
+		if !bytes.Equal(before, mustReadHierarchyFile(t, content, incidentPagePath)) || !bytes.Equal(obsolete, mustReadHierarchyFile(t, content, "wiki/concepts/obsolete-filesystem.md")) {
+			t.Fatal("stale retirement changed canonical evidence")
+		}
+		if after, err := store.Operation(ctx, testScope, history.ID); err != nil || !reflect.DeepEqual(originalOperation, after) {
+			t.Fatal("historical operation changed")
+		}
+		return
 	}
 	for _, item := range work.Items {
 		result, runErr := pages.RunToTerminal(ctx, incidentClaim(t, store, item.Operation.ID, "retire"))

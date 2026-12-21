@@ -24,12 +24,14 @@ const (
 var retirementCoordinatorOwner = knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "legacy"}
 
 type retirementCoordinatorLifecycleStore struct {
-	state       knowl.SourceLifecycle
-	authority   knowl.SourceLifecycleAuthority
-	states      []knowl.SourceLifecycle
-	updates     []app.SourceRetirementUpdate
-	finalized   []app.SourceRetirementFinalization
-	updateError error
+	protected     knowl.SourceOwner
+	protectionErr error
+	state         knowl.SourceLifecycle
+	authority     knowl.SourceLifecycleAuthority
+	states        []knowl.SourceLifecycle
+	updates       []app.SourceRetirementUpdate
+	finalized     []app.SourceRetirementFinalization
+	updateError   error
 }
 
 func (store *retirementCoordinatorLifecycleStore) ReconcileSourceLifecycles(context.Context, app.SourceLifecycleReconcileRequest) error {
@@ -38,6 +40,10 @@ func (store *retirementCoordinatorLifecycleStore) ReconcileSourceLifecycles(cont
 
 func (store *retirementCoordinatorLifecycleStore) SourceLifecycleAuthority(context.Context, knowl.ScopeRef) (knowl.SourceLifecycleAuthority, error) {
 	return store.authority, nil
+}
+
+func (store *retirementCoordinatorLifecycleStore) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return owner == store.protected, store.protectionErr
 }
 
 func (store *retirementCoordinatorLifecycleStore) SourceLifecycle(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {
@@ -304,8 +310,8 @@ func TestRetirementCoordinatorRestartsVerificationAndFinalizesAfterMultiWindowZe
 	if err != nil || !final.Finalized || fixture.lifecycle.state.State != knowl.SourceLifecycleDeleted || len(fixture.lifecycle.finalized) != 1 {
 		t.Fatalf("finalization = %#v, %v, state=%#v", final, err, fixture.lifecycle.state)
 	}
-	if fixture.fence.acquisitions != 1 || fixture.fence.held != 0 {
-		t.Fatalf("final fence acquisitions=%d held=%d", fixture.fence.acquisitions, fixture.fence.held)
+	if fixture.fence.acquisitions != 2 || fixture.fence.held != 0 {
+		t.Fatalf("reservation and finalization fence acquisitions=%d held=%d", fixture.fence.acquisitions, fixture.fence.held)
 	}
 	if got := fixture.pager.calls; !slices.Equal(got, []app.CanonicalProvenanceCursor{"", retirementCoordinatorDiscoveryNext, "", retirementCoordinatorVerifyNext, retirementCoordinatorVerifyNext}) {
 		t.Fatalf("pager cursors = %#v", got)
@@ -406,4 +412,34 @@ func (fixture *retirementCoordinatorFixture) coordinator() *app.SourceRetirement
 
 func retirementCoordinatorOwnerAfter(owner, after knowl.SourceOwner) bool {
 	return owner.Adapter > after.Adapter || owner.Adapter == after.Adapter && owner.SourceID > after.SourceID
+}
+
+func TestRetirementCoordinatorSkipsProtectedOwner(t *testing.T) {
+	fixture := newRetirementCoordinatorFixture()
+	fixture.lifecycle.protected = retirementCoordinatorOwner
+	_, err := fixture.coordinator().AdvanceOwner(t.Context(), retirementCoordinatorOwner)
+	if err != nil || len(fixture.pager.calls) != 0 {
+		t.Fatalf("protected discovery: %v, %v", fixture.pager.calls, err)
+	}
+	fixture.lifecycle.protectionErr = errors.New("protection unavailable")
+	_, err = fixture.coordinator().AdvanceOwner(t.Context(), retirementCoordinatorOwner)
+	if !errors.Is(err, fixture.lifecycle.protectionErr) || len(fixture.pager.calls) != 0 {
+		t.Fatalf("lookup failed open: %v", err)
+	}
+}
+
+func TestRetirementCoordinatorLeavesProtectedSharedPage(t *testing.T) {
+	fixture := newRetirementCoordinatorFixture()
+	other := knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "pending-predecessor"}
+	fixture.lifecycle.protected = other
+	fixture.pager.pages[""] = []app.CanonicalProvenancePage{{
+		Items: []app.CanonicalPageProvenance{
+			{ID: retirementCoordinatorPageA, Owners: []knowl.SourceOwner{retirementCoordinatorOwner, other}},
+			{ID: retirementCoordinatorPageB, Owners: []knowl.SourceOwner{retirementCoordinatorOwner}},
+		}, EOF: true, Returned: 2,
+	}}
+	result, err := fixture.coordinator().AdvanceOwner(t.Context(), retirementCoordinatorOwner)
+	if err != nil || result.Reserved != 1 || !slices.Equal(fixture.reserver.ids, []knowl.PageID{retirementCoordinatorPageB}) || fixture.lifecycle.state.ScanRoundMatches != 2 {
+		t.Fatalf("shared page: %#v reservations=%v err=%v", result, fixture.reserver.ids, err)
+	}
 }

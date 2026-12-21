@@ -37,6 +37,11 @@ func (coordinator *SourceRetirementCoordinator) recoverOrphan(ctx context.Contex
 		coordinator.recoveryCandidate = &candidate
 	}
 	candidate := *coordinator.recoveryCandidate
+	protected, err := coordinator.lifecycles.SourceProtected(ctx, coordinator.scope, candidate.Owner)
+	if err != nil || protected {
+		coordinator.finishRecoveryCandidate()
+		return err
+	}
 	page, err := coordinator.provenance.PageProvenance(ctx, coordinator.scope, candidate.Owner, coordinator.recoveryCursor, coordinator.limits)
 	if err != nil {
 		coordinator.finishRecoveryCandidate()
@@ -51,7 +56,7 @@ func (coordinator *SourceRetirementCoordinator) recoverOrphan(ctx context.Contex
 	}
 	// One authenticated citation suffices. Unmatched windows keep their cursor;
 	// malformed proof advances history and is revisited on the next round.
-	release, err := coordinator.applyCoordinator.Acquire(ctx)
+	release, err := acquireApplyScope(ctx, coordinator.applyCoordinator, coordinator.scope)
 	if err != nil {
 		return err
 	}

@@ -213,7 +213,7 @@ func configuredSources(configuredSources []SourceConfig) []types.Source {
 			maxDocuments = *configured.Sync.MaxDocuments
 		}
 		sources = append(sources, types.Source{
-			ID: configured.ID, Type: configured.Type, Enabled: enabled, Priority: configured.Priority,
+			Supersedes: configured.Supersedes, ID: configured.ID, Type: configured.Type, Enabled: enabled, Priority: configured.Priority,
 			Config: types.SourceConfig{Filesystem: filesystem, Git: git, LLMSTxt: llms},
 			Sync: types.SourceSyncPolicy{
 				OnStart: configured.Sync.OnStart, Interval: configured.Sync.Interval,

@@ -76,6 +76,7 @@ type RetirementContentReader interface {
 
 // SourceLifecycleReader is the read-only lifecycle capability used while planning.
 type SourceLifecycleReader interface {
+	SourceProtected(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (bool, error)
 	SourceLifecycleAuthority(ctx context.Context, scope knowl.ScopeRef) (knowl.SourceLifecycleAuthority, error)
 	SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error)
 }

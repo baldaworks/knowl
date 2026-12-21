@@ -182,6 +182,7 @@ func cloneSources(sources []domain.Source) []domain.Source {
 }
 
 func cloneSource(source domain.Source) domain.Source {
+	source.Supersedes = append([]domain.SourceOwner(nil), source.Supersedes...)
 	if source.Config.Filesystem != nil {
 		filesystem := *source.Config.Filesystem
 		filesystem.Include = append([]string(nil), filesystem.Include...)

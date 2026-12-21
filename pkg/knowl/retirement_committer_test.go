@@ -15,6 +15,7 @@ import (
 )
 
 type hostRetirementLifecycle struct {
+	protected bool
 	mu        sync.Mutex
 	authority knowl.SourceLifecycleAuthority
 	state     knowl.SourceLifecycle
@@ -27,6 +28,10 @@ func (reader *hostRetirementLifecycle) SourceLifecycleAuthority(ctx context.Cont
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	return reader.authority, nil
+}
+
+func (reader *hostRetirementLifecycle) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return reader.protected, nil
 }
 
 func (reader *hostRetirementLifecycle) SourceLifecycle(ctx context.Context, _ knowl.ScopeRef, _ knowl.SourceOwner) (knowl.SourceLifecycle, error) {
@@ -128,42 +133,47 @@ func TestHostRetirementCommitterBindsCoordinatorLifecycleWorkspaceAndSerializesB
 		<-changed
 	})
 
-	t.Run("lifecycle change wins", func(t *testing.T) {
-		lifecycle, staged = hostRetirementFixture()
-		coordinator := newHostRetirementCoordinator()
-		release, err := coordinator.Acquire(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		<-coordinator.requests
-		writerCalled := false
-		committer := &hostRetirementCommitter{
-			coordinator: coordinator, lifecycles: lifecycle, workspace: workspace,
-			committed: noHostRetirementReceipt,
-			commit: func(context.Context, retirementcommit.Request) (knowl.ContentCommit, error) {
-				writerCalled = true
-				return knowl.ContentCommit{}, nil
-			},
-		}
-		result := make(chan error, 1)
-		go func() {
-			_, commitErr := runHostRetirementApply(t.Context(), committer, staged, nil)
-			result <- commitErr
-		}()
-		<-coordinator.requests
-		lifecycle.changeConfig()
-		release()
-		if commitErr := <-result; !errors.Is(commitErr, app.ErrRetirementLifecycleConflict) {
-			t.Fatalf("RunRetirementApply() error = %v, want lifecycle conflict", commitErr)
-		}
-		if writerCalled {
-			t.Fatal("stale lifecycle reached canonical writer")
-		}
-	})
-
+	for _, protection := range []bool{true, false} {
+		t.Run("lifecycle change wins", func(t *testing.T) {
+			lifecycle, staged = hostRetirementFixture()
+			coordinator := newHostRetirementCoordinator()
+			release, err := coordinator.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-coordinator.requests
+			writerCalled := false
+			committer := &hostRetirementCommitter{
+				coordinator: coordinator, lifecycles: lifecycle, workspace: workspace,
+				committed: noHostRetirementReceipt,
+				commit: func(context.Context, retirementcommit.Request) (knowl.ContentCommit, error) {
+					writerCalled = true
+					return knowl.ContentCommit{}, nil
+				},
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, commitErr := runHostRetirementApply(t.Context(), committer, staged, nil)
+				result <- commitErr
+			}()
+			<-coordinator.requests
+			if protection {
+				lifecycle.protected = true
+			} else {
+				lifecycle.changeConfig()
+			}
+			release()
+			if commitErr := <-result; !errors.Is(commitErr, app.ErrRetirementLifecycleConflict) {
+				t.Fatalf("RunRetirementApply() error = %v, want lifecycle conflict", commitErr)
+			}
+			if writerCalled {
+				t.Fatal("stale lifecycle reached canonical writer")
+			}
+		})
+	}
 	t.Run("receipt replay holds fence without lifecycle revalidation", func(t *testing.T) {
 		lifecycle, staged = hostRetirementFixture()
-		lifecycle.changeConfig()
+		lifecycle.protected = true
 		coordinator := newHostRetirementCoordinator()
 		commit := knowl.ContentCommit{OperationID: staged.OperationID, Generation: staged.Digest}
 		writerCalled := false

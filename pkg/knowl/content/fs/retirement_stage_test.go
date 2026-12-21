@@ -31,6 +31,10 @@ func (reader retirementLifecycleReader) SourceLifecycleAuthority(ctx context.Con
 	return reader.authority, nil
 }
 
+func (reader retirementLifecycleReader) SourceProtected(_ context.Context, _ knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return false, nil
+}
+
 func (reader retirementLifecycleReader) SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {
 	if err := ctx.Err(); err != nil {
 		return knowl.SourceLifecycle{}, err
