@@ -23,5 +23,34 @@ type Inventory struct {
 
 type Reader interface {
 	// A zero inventory means the handoff or latest complete scan cannot be verified.
-	SuccessorInventory(context.Context, knowl.ScopeRef, knowl.SourceOwner) (Inventory, error)
+	SuccessorInventory(ctx context.Context, scope knowl.ScopeRef, old knowl.SourceOwner) (Inventory, error)
+}
+
+type Occurrence struct {
+	Page     knowl.PageID
+	Position int
+	Ref      string
+}
+
+type Outcome string
+
+const (
+	Blocked   Outcome = "blocked"
+	Exact     Outcome = "exact"
+	Changed   Outcome = "changed"
+	Rename    Outcome = "rename"
+	Missing   Outcome = "missing"
+	Ambiguous Outcome = "ambiguous"
+)
+
+type Decision struct {
+	Outcome Outcome
+	// Only Exact and Rename permit transfer. Changed requires reassessment
+	// against this exact revision. All other outcomes retain the original.
+	Selected knowl.AcceptedSource
+}
+
+type Batch struct {
+	Version   Version
+	Decisions map[Occurrence]Decision
 }
