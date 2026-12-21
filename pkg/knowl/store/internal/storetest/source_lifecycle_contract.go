@@ -781,8 +781,10 @@ func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
 
 func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 	const activeOwner = "active"
+	const changedOwner = "reconfigured"
+	const removedOwner = "removed"
 	const exactCase = "exact"
-	for _, test := range []string{exactCase, "manifest", "missing", "generation", "binding removed and restored", activeOwner} {
+	for _, test := range []string{exactCase, "manifest", "missing", "generation", "binding removed and restored", activeOwner, changedOwner, removedOwner} {
 		t.Run(test, func(t *testing.T) {
 			ctx := t.Context()
 			scope := knowl.ScopeRef(string(h.Scope) + "_handoff_" + test)
@@ -793,7 +795,8 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			initial := app.DesiredSourceOwner{Owner: old, ConfigDigest: run.ConfigDigest}
 			a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: []app.DesiredSourceOwner{initial}, UpdatedAt: at})
 			desired := []app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest, Supersedes: []knowl.SourceOwner{old}}}
-			if test == activeOwner {
+			configured := test == activeOwner || test == changedOwner || test == removedOwner
+			if configured {
 				desired = append(desired, initial)
 			}
 			reconcile := func(items []app.DesiredSourceOwner) {
@@ -851,7 +854,7 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				}
 			}
 			got := requireLifecycle(t, ctx, h.OpenPeer(t), scope, old)
-			if (got.State == knowl.SourceLifecycleSuperseded) != (test == exactCase || test == activeOwner) || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
+			if (got.State == knowl.SourceLifecycleSuperseded) != (test == exactCase || configured) || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
 				t.Fatalf("unexpected activation %v", got.State)
 			}
 			if test == activeOwner {
@@ -874,6 +877,38 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 					t.Fatalf("lost predecessor protection: %v", err)
 				}
 			}
+			if test == changedOwner || test == removedOwner {
+				at = at.Add(time.Minute)
+				if test == changedOwner {
+					desired[1].ConfigDigest = strings.Repeat("e", 64)
+				} else {
+					desired = desired[:1]
+				}
+				reconcile(desired)
+				if requireLifecycle(t, ctx, h.Store, scope, old).ConfigDigest != got.ConfigDigest {
+					t.Fatal("changed original predecessor evidence")
+				}
+			}
+			if test == exactCase || configured {
+				checkOrphanAfterHandoff(t, h, scope, a, next)
+			}
 		})
+	}
+}
+
+func checkOrphanAfterHandoff(t *testing.T, h SourceLifecycleHarness, scope knowl.ScopeRef, a knowl.SourceLifecycleAuthority, next knowl.SourceOwner) {
+	t.Helper()
+	ctx := t.Context()
+	request := reserveOrphan(t, h, scope, a.UpdatedAt.Add(time.Minute), a)
+	store := h.Store.(app.SourceLifecycleRecoveryStore)
+	if _, err := store.RecoverSourceLifecycle(ctx, request); !errors.Is(err, app.ErrSourceReplacementNotReady) {
+		t.Fatalf("unready successor must block unrelated recovery: %v", err)
+	}
+	active := requireLifecycle(t, ctx, h.Store, scope, next)
+	if _, err := h.Store.MarkSourceLifecycleReady(ctx, app.SourceLifecycleReadyUpdate{Scope: scope, Owner: next, AuthorityGeneration: a.Generation, AuthorityEpoch: a.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: a.UpdatedAt.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.RecoverSourceLifecycle(ctx, request); err != nil || got.State != knowl.SourceLifecycleRetiring {
+		t.Fatalf("unrelated recovery after handoff: %v %v", got.State, err)
 	}
 }

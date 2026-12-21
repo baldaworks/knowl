@@ -46,7 +46,11 @@ CREATE INDEX knowl_source_lifecycle_scan_eligibility ON knowl_source_lifecycle(s
 
 ALTER TABLE knowl_sync_runs ADD COLUMN handoff_epoch BIGINT NOT NULL DEFAULT 0;
 
+-- Current configuration may differ from the predecessor's immutable evidence.
+ALTER TABLE knowl_source_lifecycle ADD COLUMN superseded_config_digest TEXT NOT NULL DEFAULT '' CHECK (length(superseded_config_digest) IN (0,64));
+
 -- +goose Down
+ALTER TABLE knowl_source_lifecycle DROP COLUMN superseded_config_digest;
 ALTER TABLE knowl_source_supersession RENAME TO prior_binding;
 CREATE TABLE knowl_source_supersession (
     scope TEXT NOT NULL,

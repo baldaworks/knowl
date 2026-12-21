@@ -177,10 +177,8 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 		if err := rows.Close(); err != nil {
 			return knowl.SourceLifecycle{}, err
 		}
-		// The persisted active inventory must reproduce the authority fence. In
-		// particular, recovery cannot fill a missing current desired owner as retiring.
-		if app.SourceLifecycleGeneration(desired) != authority.Generation {
-			return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
+		if err := supersession.VerifyInventory(ctx, tx, authority, desired); err != nil {
+			return knowl.SourceLifecycle{}, err
 		}
 		if unready {
 			return knowl.SourceLifecycle{}, app.ErrSourceReplacementNotReady

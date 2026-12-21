@@ -62,7 +62,8 @@ func Finalize(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, id knowl.Sy
 		if !accepted {
 			continue
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET state='superseded',retirement_epoch=authority_epoch,retirement_generation=authority_generation,
+		result, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET state='superseded',
+ superseded_config_digest=CASE WHEN state='active' THEN config_digest ELSE '' END,retirement_epoch=authority_epoch,retirement_generation=authority_generation,
  retiring_at=(SELECT completed_at FROM knowl_sync_runs WHERE run_id=$1),updated_at=(SELECT completed_at FROM knowl_sync_runs WHERE run_id=$1),
  ready=FALSE,scan_complete=FALSE,scan_cursor='',scan_round_matches=0,replacement_pending=0,blocker_code=''
  WHERE scope=$2 AND adapter=$3 AND source_id=$4 AND state IN ('active','retiring')`, id, scope, old.Adapter, old.SourceID)

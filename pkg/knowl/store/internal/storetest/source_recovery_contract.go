@@ -36,6 +36,21 @@ func sourceRecoveryFixture(t *testing.T, h SourceLifecycleHarness, suffix string
 	t.Helper()
 	scope := knowl.ScopeRef(string(h.Scope) + suffix)
 	at := time.Unix(1_850_000_000, 0).UTC()
+	desired := []app.DesiredSourceOwner{{Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "current_git"}, ConfigDigest: strings.Repeat("b", 64)}}
+	authority := reconcileLifecycle(t, t.Context(), h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: desired, UpdatedAt: at.Add(time.Second)})
+	active := requireLifecycle(t, t.Context(), h.Store, scope, desired[0].Owner)
+	if ready {
+		var err error
+		active, err = h.Store.MarkSourceLifecycleReady(t.Context(), app.SourceLifecycleReadyUpdate{Scope: scope, Owner: active.Owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: at.Add(2 * time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return recoveryFixture{request: reserveOrphan(t, h, scope, at, authority), active: active}
+}
+
+func reserveOrphan(t *testing.T, h SourceLifecycleHarness, scope knowl.ScopeRef, at time.Time, authority knowl.SourceLifecycleAuthority) app.SourceLifecycleRecoveryRequest {
+	t.Helper()
 	sourceID := knowl.SourceID("historical_fs")
 	source := knowl.AcceptedSource{Scope: scope, Source: knowl.SourceRef{Adapter: string(knowl.SourceAdapterFilesystem), ID: string(sourceID) + "/doc.md"},
 		Version: knowl.SourceVersion{Version: "v1", Digest: strings.Repeat("a", 64)}, MediaType: "text/markdown", ManifestRef: "raw/old/manifest.yaml",
@@ -52,17 +67,8 @@ func sourceRecoveryFixture(t *testing.T, h SourceLifecycleHarness, suffix string
 	if err != nil {
 		t.Fatal(err)
 	}
-	desired := []app.DesiredSourceOwner{{Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "current_git"}, ConfigDigest: strings.Repeat("b", 64)}}
-	authority := reconcileLifecycle(t, t.Context(), h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: desired, UpdatedAt: at.Add(time.Second)})
-	active := requireLifecycle(t, t.Context(), h.Store, scope, desired[0].Owner)
-	if ready {
-		active, err = h.Store.MarkSourceLifecycleReady(t.Context(), app.SourceLifecycleReadyUpdate{Scope: scope, Owner: active.Owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: at.Add(2 * time.Second)})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	return recoveryFixture{request: app.SourceLifecycleRecoveryRequest{Scope: scope, Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: sourceID},
-		AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, OperationID: reserved.ID, Source: source, PageID: "concepts/shared", PageDigest: strings.Repeat("c", 64), RecoveredAt: at.Add(3 * time.Second)}, active: active}
+	return app.SourceLifecycleRecoveryRequest{Scope: scope, Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: sourceID},
+		AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, OperationID: reserved.ID, Source: source, PageID: "concepts/shared", PageDigest: strings.Repeat("c", 64), RecoveredAt: at.Add(3 * time.Second)}
 }
 
 func RunSourceLifecycleRecoveryContract(t *testing.T, h SourceLifecycleRecoveryHarness) {

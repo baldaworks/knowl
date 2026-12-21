@@ -96,3 +96,33 @@ func Guard(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, owner knowl.So
 	}
 	return nil
 }
+
+// VerifyInventory includes configured predecessors in the authority fence.
+// They no longer sync, so only active owners participate in readiness.
+func VerifyInventory(ctx context.Context, tx *sql.Tx, authority knowl.SourceLifecycleAuthority, desired []app.DesiredSourceOwner) error {
+	rows, err := tx.QueryContext(ctx, `SELECT adapter, source_id, superseded_config_digest, authority_epoch, authority_generation
+ FROM knowl_source_lifecycle WHERE scope=$1 AND state='superseded' AND superseded_config_digest<>'' LIMIT 129`, authority.Scope)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var item app.DesiredSourceOwner
+		var epoch uint64
+		var generation string
+		if err := rows.Scan(&item.Owner.Adapter, &item.Owner.SourceID, &item.ConfigDigest, &epoch, &generation); err != nil {
+			return err
+		}
+		if len(desired) >= 128 || epoch != authority.Epoch || generation != authority.Generation {
+			return app.ErrSourceLifecycleConflict
+		}
+		desired = append(desired, item)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if app.SourceLifecycleGeneration(desired) != authority.Generation {
+		return app.ErrSourceLifecycleConflict
+	}
+	return nil
+}
