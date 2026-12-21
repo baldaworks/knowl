@@ -122,6 +122,9 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	}
 	for _, current := range existing {
 		item, wanted := desired[current.Owner]
+		if wanted && current.State == knowl.SourceLifecycleSuperseded {
+			return app.ErrSourceLifecycleConflict
+		}
 		if wanted {
 			delete(desired, current.Owner)
 			if current.State == knowl.SourceLifecycleActive && current.ConfigDigest == item.ConfigDigest {

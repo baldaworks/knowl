@@ -25,9 +25,10 @@ type SourceOwner struct {
 type SourceLifecycleState string
 
 const (
-	SourceLifecycleActive   SourceLifecycleState = "active"
-	SourceLifecycleRetiring SourceLifecycleState = "retiring"
-	SourceLifecycleDeleted  SourceLifecycleState = "deleted"
+	SourceLifecycleActive     SourceLifecycleState = "active"
+	SourceLifecycleSuperseded SourceLifecycleState = "superseded"
+	SourceLifecycleRetiring   SourceLifecycleState = "retiring"
+	SourceLifecycleDeleted    SourceLifecycleState = "deleted"
 )
 
 // SourceLifecycle is the bounded durable state of one exact source owner.

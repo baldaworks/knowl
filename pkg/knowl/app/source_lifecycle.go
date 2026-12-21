@@ -281,6 +281,11 @@ func ValidateSourceLifecycle(state knowl.SourceLifecycle) error {
 			state.ScanCursor != "" || state.ScanRoundMatches != 0 || state.ScanComplete || state.ReplacementPending != 0 || state.BlockerCode != "" {
 			return ErrSourceLifecycleInvalid
 		}
+	case knowl.SourceLifecycleSuperseded:
+		if state.ScanCursor != "" || state.ScanRoundMatches != 0 || state.ScanComplete || state.ReplacementPending != 0 || state.BlockerCode != "" {
+			return ErrSourceLifecycleInvalid
+		}
+		fallthrough
 	case knowl.SourceLifecycleRetiring:
 		if state.RetirementGeneration == "" || state.AuthorityEpoch == 0 || state.ActivatedEpoch == 0 ||
 			state.RetirementEpoch == 0 || state.RetirementEpoch < state.ActivatedEpoch || state.RetiringAt.IsZero() || !state.DeletedAt.IsZero() || state.Ready {
@@ -341,7 +346,7 @@ func validLifecycleState(state knowl.SourceLifecycleState, empty bool) bool {
 		return true
 	}
 	switch state {
-	case knowl.SourceLifecycleActive, knowl.SourceLifecycleRetiring, knowl.SourceLifecycleDeleted:
+	case knowl.SourceLifecycleActive, knowl.SourceLifecycleRetiring, knowl.SourceLifecycleSuperseded, knowl.SourceLifecycleDeleted:
 		return true
 	default:
 		return false
