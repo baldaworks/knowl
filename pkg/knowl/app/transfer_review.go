@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -58,7 +59,7 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 					index = i
 				}
 			}
-			if index < 0 || strings.ContainsAny(original, "[]") || strings.Count(d.doc.Body, ref) != 1 {
+			if index < 0 || !plainTransferClaim(original) || strings.Contains(d.doc.Body, "```") || strings.Contains(d.doc.Body, "~~~") || strings.Contains(d.doc.Body, "<!--") || strings.Count(d.doc.Body, ref) != 1 {
 				return "", ErrRetirementPlanInvalid
 			}
 		}
@@ -82,7 +83,7 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 		if err != nil {
 			return "", ErrRetirementMaintainerFailed
 		}
-		if !utf8.ValidString(value) || strings.TrimSpace(value) == "" || len(value) > p.planLimits.MaxFileBytes || strings.ContainsAny(value, "[]<>\x00\r") || strings.Contains(value, "source_refs:") || strings.Contains(value, "---") || strings.Contains(value, ref) || (!whole && strings.Contains(value, "\n")) {
+		if !utf8.ValidString(value) || strings.TrimSpace(value) == "" || len(value) > p.planLimits.MaxFileBytes || strings.ContainsAny(value, "[]<>\x00\r") || strings.Contains(value, "source_refs:") || strings.Contains(value, "---") || strings.Contains(value, ref) || (!whole && !plainTransferClaim(value)) {
 			return "", ErrRetirementPlanInvalid
 		}
 		if whole {
@@ -91,4 +92,10 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 		lines[index] = value + " [" + in.Evidence.SourceRef + "]"
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// Mixed-source changes are limited to plain text, never structural Markdown.
+func plainTransferClaim(text string) bool {
+	first, _ := utf8.DecodeRuneInString(text)
+	return unicode.IsLetter(first) && !strings.ContainsAny(text, "[]<>|`*_~\n\r")
 }

@@ -97,8 +97,8 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 		id = rows.Items[0].Operation.ID
 	}
 	ready, err := ops.ResumeReady(ctx, scope, 10)
-	if err != nil || len(ready) != 0 {
-		t.Fatalf("unexpected dispatch: %v %v", ready, err)
+	if err != nil || len(ready) != 1 || ready[0] != id {
+		t.Fatalf("transfer dispatch: %v %v", ready, err)
 	}
 	claim, err := ops.ClaimOperation(ctx, scope, id, knowl.WorkLease{Token: "test", ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil || len(claim.Descriptor.RetirementPage.Transfer.Owners) != 2 {

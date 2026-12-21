@@ -1,0 +1,169 @@
+package knowl
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/retirementcommit"
+	domain "github.com/baldaworks/knowl/pkg/knowl/types"
+)
+
+func TestTransferPublicationRecovery(t *testing.T) { testLegacyIncident(t, incidentPublishMode) }
+
+type reviewIncident struct {
+	*incidentMaintainer
+	calls int
+	want  domain.AcceptedSource
+}
+
+func (m *reviewIncident) ReviewTransfer(_ context.Context, in app.TransferReview) (string, error) {
+	m.calls++
+	if in.Evidence.Source != m.want || in.Evidence.Text != "Reviewed filesystem fact." {
+		return "", errors.New("unexpected revision")
+	}
+	return "# Runtime contribution catalog\n\nReviewed filesystem fact.\n", nil
+}
+
+type interruptedIndex struct {
+	app.SearchIndex
+	calls int
+}
+
+func (i *interruptedIndex) Project(ctx context.Context, c domain.ContentCommit) error {
+	i.calls++
+	if i.calls == 1 {
+		return app.ErrProjection
+	}
+	if err := i.SearchIndex.Project(ctx, c); err != nil {
+		return err
+	}
+	if i.calls == 2 {
+		return app.ErrProjection
+	}
+	return nil
+}
+func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource) {
+	t.Helper()
+	ctx := t.Context()
+	ids, err := store.ResumeReady(ctx, testScope, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pageID = "concepts/obsolete-filesystem"
+	var id, mixed domain.OperationID
+	for _, op := range ids {
+		d, e := store.Execution(ctx, testScope, op)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil && d.RetirementPage.PageID == incidentPageID {
+			mixed = op
+		}
+		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil && d.RetirementPage.PageID == pageID {
+			id = op
+		}
+	}
+	if id == "" {
+		t.Fatalf("no transfer for %v", old)
+	}
+	index := &interruptedIndex{SearchIndex: store}
+	reviewer := &reviewIncident{incidentMaintainer: &incidentMaintainer{content: content}, want: want}
+	// An inseparable claim on the mixed page must leave its complete
+	// preimage intact without stopping the single-source page below.
+	blocked, err := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readMixed := func() string {
+		docs, e := content.ReadPages(ctx, testScope, []domain.PageID{incidentPageID}, app.DefaultReadLimits())
+		if e != nil || len(docs) != 1 {
+			t.Fatal(e)
+		}
+		return docs[0].Content
+	}
+	before := readMixed()
+	if _, err := blocked.RunToTerminal(ctx, incidentClaim(t, store, mixed, "mixed")); !errors.Is(err, app.ErrRetirementPlanInvalid) || readMixed() != before || reviewer.calls != 0 {
+		t.Fatalf("unsafe mixed review: %v", err)
+	}
+	var digest string
+	write := committer.commit
+	writes := 0
+	committer.commit = func(ctx context.Context, request retirementcommit.Request) (domain.ContentCommit, error) {
+		writes++
+		if writes == 1 {
+			return domain.ContentCommit{}, app.ErrWorkLeaseConflict
+		}
+		return write(ctx, request)
+	}
+	for i := range 4 {
+		pages, e := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
+		if e != nil {
+			t.Fatal(e)
+		}
+		claim := incidentClaim(t, store, id, "transfer")
+		result, runErr := pages.RunToTerminal(ctx, claim)
+		if i < 3 {
+			wantErr := app.ErrProjection
+			if i == 0 {
+				wantErr = app.ErrWorkLeaseConflict
+			}
+			if !errors.Is(runErr, wantErr) || result.Operation.Status == domain.StatusCommitted {
+				t.Fatalf("premature completion %v %v", result.Operation.Status, runErr)
+			}
+			if err := store.ReleaseClaim(ctx, testScope, id, claim.Lease.Token); err != nil {
+				t.Fatal(err)
+			}
+		} else if runErr != nil || result.Operation.Status != domain.StatusCommitted {
+			t.Fatal(runErr, result.Operation.Status)
+		}
+		if i == 0 {
+			continue
+		}
+		current, e := content.ReadPages(ctx, testScope, []domain.PageID{pageID}, app.DefaultReadLimits())
+		if e != nil || len(current) != 1 || !slices.Equal(current[0].SourceRefs, []string{app.SourceRefKey(want)}) || reviewer.calls != 1 || i > 1 && current[0].Digest != digest {
+			t.Fatalf("recovery %v %v calls=%d", current, e, reviewer.calls)
+		}
+		digest = current[0].Digest
+	}
+	if writes != 2 || index.calls != 3 {
+		t.Fatal(writes, index.calls)
+	}
+	found, err := store.Search(ctx, testScope, "Reviewed", app.DefaultReadLimits(), nil)
+	if err != nil || !slices.ContainsFunc(found, func(p domain.PageReference) bool {
+		return p.ID == pageID && slices.Equal(p.SourceRefs, []string{app.SourceRefKey(want)})
+	}) {
+		t.Fatal(found, err)
+	}
+}
+
+func TestTransferKeepsClaimAcrossRenewal(t *testing.T) {
+	claim := schedulerClaim("transfer-claim")
+	claim.Descriptor.RetirementPage = &domain.RetirementPageExecutionDescriptor{Transfer: &domain.TransferPage{}}
+	claim.Lease.Token = "stable"
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Now()
+	store := &schedulerStore{renewCalls: make(chan struct{}, 1)}
+	s := newTestScheduler(t, store, runnerFunc(func(context.Context, domain.WorkClaim) (app.IngestResult, error) { return app.IngestResult{}, nil }), schedulerOptions{renewTicks: ticks})
+	stop := make(chan struct{})
+	token := make(chan string, 1)
+	go func() { token <- s.renew(t.Context(), stop, func() {}, claim) }()
+	select {
+	case <-store.renewCalls:
+	case <-time.After(time.Second):
+		t.Fatal("renewal failed")
+	}
+	close(stop)
+	if got := <-token; got != claim.Lease.Token {
+		t.Fatal("transfer lost ownership during renewal")
+	}
+	claim.Operation.RetryAttempt = s.options.retryAttempts
+	result := app.IngestResult{Operation: domain.Operation{Status: domain.StatusApplying}}
+	retry, err := s.handleTransientFailure(t.Context(), claim, claim.Lease.Token, &result, &app.RetirementOperationError{Stage: "projection", Code: app.RetirementProjectionFailedCode, Cause: app.ErrProjection})
+	if err != nil || retry.IsZero() {
+		t.Fatal("recovery exhausted", err)
+	}
+}

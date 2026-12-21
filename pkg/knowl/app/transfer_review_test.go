@@ -40,6 +40,13 @@ func TestReviewTransfer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, bad := range []string{"# Heading [" + old + "]", "```\nClaim [" + old + "]\n```", "    code [" + old + "]"} {
+		d.doc.Body = bad
+		p.maintainer = transferReviewerStub{review: func(TransferReview) (string, error) { t.Fatal("reviewed structural markup"); return "", nil }}
+		if _, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{}); !errors.Is(err, ErrRetirementPlanInvalid) {
+			t.Fatal(err)
+		}
+	}
 	d.doc.Body = "Mixed, no attribution"
 	if _, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{}); !errors.Is(err, ErrRetirementPlanInvalid) {
 		t.Fatal(err)
