@@ -591,7 +591,11 @@ func (store *Store) SuccessorInventory(ctx context.Context, scope knowl.ScopeRef
 }
 
 func (store *Store) SaveTransferProgress(ctx context.Context, before knowl.SourceLifecycle, version citation.Version, cursor string, matches int64, complete bool) error {
-	return supersession.Progress(ctx, store.db, scanExecution, before, version, cursor, matches, complete)
+	now := time.Now().UTC()
+	if now.Before(before.UpdatedAt) {
+		now = before.UpdatedAt
+	}
+	return supersession.Progress(ctx, store.db, scanExecution, before, version, cursor, matches, complete, formatTime(now))
 }
 
 func (store *Store) FenceTransfer(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, stale bool) error {

@@ -31,7 +31,7 @@ func (w *transferWorkspace) RetirementProjectionPending(context.Context, knowl.S
 	return false, nil
 }
 
-func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDocument, first, second knowl.SourceOwner) {
+func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDocument, first, second knowl.SourceOwner, desired []app.DesiredSourceOwner) {
 	t.Helper()
 	ctx := t.Context()
 	scope := schema.Scope
@@ -108,9 +108,57 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if requireLifecycle(t, ctx, h.Store, scope, first).ScanCursor != "" {
 		t.Fatal("rescan missing")
 	}
+	workspace.items = nil
+	// Start a zero round. A concurrent publisher must invalidate the partial proof.
+	if _, err := coordinator.AdvanceOwner(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pagesForWriter(ctx, ops, schema, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := coordinator.AdvanceOwner(ctx, first); err != nil || result.BlockerCode != app.RetirementWorkPendingCode {
+		t.Fatalf("publisher drain: %+v %v", result, err)
+	}
+	if state := requireLifecycle(t, ctx, h.Store, scope, first); state.State != knowl.SourceLifecycleSuperseded || state.ScanCursor != "" {
+		t.Fatalf("in-flight writer authorized: %v", state)
+	}
+	if err := ops.ReleaseClaim(ctx, scope, writer.Operation.ID, writer.Lease.Token); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []knowl.SourceLifecycleState{knowl.SourceLifecycleSuperseded, knowl.SourceLifecycleRetiring, knowl.SourceLifecycleRetiring, knowl.SourceLifecycleDeleted, knowl.SourceLifecycleDeleted} {
+		if _, err := coordinator.AdvanceOwner(ctx, first); err != nil {
+			t.Fatal(err)
+		}
+		if got := requireLifecycle(t, ctx, h.OpenPeer(t), scope, first); got.State != want {
+			t.Fatalf("state: %v want %v", got.State, want)
+		}
+	}
+	terminal := requireLifecycle(t, ctx, h.Store, scope, first)
+	restored := append([]app.DesiredSourceOwner(nil), desired...)
+	restored[0].Supersedes = nil
+	restored = append(restored, app.DesiredSourceOwner{Owner: first, ConfigDigest: terminal.ConfigDigest})
+	reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: restored, ExpectedAuthorityEpoch: terminal.AuthorityEpoch, UpdatedAt: terminal.UpdatedAt.Add(time.Minute)})
+	if after := requireLifecycle(t, ctx, h.Store, scope, first); after.State != knowl.SourceLifecycleDeleted || after.DeletedAt != terminal.DeletedAt {
+		t.Fatal("resurrected predecessor")
+	}
 }
 
 func (w *transferWorkspace) ReadPages(context.Context, knowl.ScopeRef, []knowl.PageID, knowl.ReadLimits) ([]knowl.PageSnapshot, error) {
 	item := w.items[0]
 	return []knowl.PageSnapshot{{ID: item.ID, Digest: item.Digest, SourceRefs: item.SourceRefs}}, nil
+}
+
+func pagesForWriter(ctx context.Context, ops app.OperationStore, schema knowl.SchemaDocument, owner knowl.SourceOwner) (knowl.WorkClaim, error) {
+	identity := app.RetirementPageOperationIdentity(schema.Scope, schema.Digest, "writer-page")
+	id, err := app.OperationIDForIdentity(identity)
+	if err != nil {
+		return knowl.WorkClaim{}, err
+	}
+	_, err = ops.ReserveOperation(ctx, identity, knowl.ExecutionDescriptor{Kind: identity.Kind, OperationID: id, Schema: schema, RetirementPage: &knowl.RetirementPageExecutionDescriptor{Owner: owner, RetirementGeneration: schema.Digest, PageID: "writer-page"}})
+	if err != nil {
+		return knowl.WorkClaim{}, err
+	}
+	return ops.ClaimOperation(ctx, schema.Scope, id, futureLease("other-publisher"))
 }

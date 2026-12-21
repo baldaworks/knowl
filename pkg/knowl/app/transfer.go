@@ -115,7 +115,20 @@ func (c *SourceRetirementCoordinator) advanceTransfer(ctx context.Context, state
 	if page.EOF && !page.Authoritative {
 		return result, reset()
 	}
-	return result, store.SaveTransferProgress(ctx, state, inv.Version, string(page.NextCursor), matches, page.EOF)
+	err = store.SaveTransferProgress(ctx, state, inv.Version, string(page.NextCursor), matches, page.EOF)
+	if errors.Is(err, ErrRetirementWorkPending) {
+		result.BlockerCode = RetirementWorkPendingCode
+		return result, nil
+	}
+	if err == nil && matches == 0 && page.EOF {
+		if state.State == knowl.SourceLifecycleSuperseded {
+			result.State = knowl.SourceLifecycleRetiring
+		} else {
+			result.State = knowl.SourceLifecycleDeleted
+			result.Finalized = true
+		}
+	}
+	return result, err
 }
 
 func (s *RetirementPageService) reserveTransfer(ctx context.Context, scope knowl.ScopeRef, item CanonicalPageProvenance, versions []citation.Version) error {

@@ -19,6 +19,10 @@ func Capture(ctx context.Context, tx *sql.Tx, r app.BeginSyncRequest) error {
 	if err != nil {
 		return err
 	}
+	// Invalidate partial rounds when a newer successor scan supersedes their proof.
+	if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET scan_cursor='',scan_complete=FALSE,scan_round_matches=0 WHERE scope=$1 AND state IN ('superseded','retiring') AND EXISTS(SELECT 1 FROM knowl_source_supersession b WHERE b.scope=knowl_source_lifecycle.scope AND b.predecessor_adapter=knowl_source_lifecycle.adapter AND b.predecessor_id=knowl_source_lifecycle.source_id AND b.phase='superseded' AND b.successor_adapter=$2 AND b.successor_id=$3)`, r.Run.Scope, owner.Adapter, owner.SourceID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE knowl_sync_runs SET handoff_epoch=COALESCE((SELECT l.authority_epoch FROM knowl_source_supersession b JOIN knowl_source_lifecycle l
  ON l.scope=b.scope AND l.adapter=b.successor_adapter AND l.source_id=b.successor_id
  WHERE b.scope=$1 AND b.successor_adapter=$2 AND b.successor_id=$3 AND b.phase='pending' AND l.state='active' AND l.config_digest=$4 LIMIT 1),0) WHERE run_id=$5`,
