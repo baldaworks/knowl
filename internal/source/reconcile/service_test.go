@@ -605,3 +605,39 @@ func TestInjectedSecretsNeverReachClassesOrMessages(t *testing.T) {
 		t.Fatalf("leaked failure = %q / %q", result.FailureClass, err.Error())
 	}
 }
+
+type supersededLifecycle struct{ app.SourceLifecycleStore }
+
+func (supersededLifecycle) SourceLifecycle(_ context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error) {
+	if scope == testScope && owner.Adapter == knowl.SourceAdapterFilesystem {
+		return knowl.SourceLifecycle{Scope: scope, Owner: owner, State: knowl.SourceLifecycleSuperseded}, nil
+	}
+	return knowl.SourceLifecycle{}, app.ErrSourceLifecycleUnowned
+}
+
+func TestSupersededSourceSkipsDispatch(t *testing.T) {
+	service := newTestService(t, func(d *Dependencies, _ *Options) { d.Lifecycle = supersededLifecycle{} })
+	calls := 0
+	service.stageEngine = func(context.Context, knowl.ScopeRef, app.SourceAdapter, knowl.Source) (Result, error) {
+		calls++
+		return Result{}, nil
+	}
+	source := testSource("old")
+	ctx := t.Context()
+	if _, err := service.SyncSource(ctx, testScope, source); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("explicit sync: %v", err)
+	}
+	if results, err := service.SyncAll(ctx, testScope, []knowl.Source{source}); err != nil || len(results.Results) != 0 || calls != 0 {
+		t.Fatalf("bulk dispatch %d %v", calls, err)
+	}
+	if _, err := service.finalizeSaga(ctx, testScope, source, sagaInput{}); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("publication: %v", err)
+	}
+	if _, err := service.SyncSource(ctx, otherScope, source); err != nil || calls != 1 {
+		t.Fatalf("scope leak: %v", err)
+	}
+	source.Type = knowl.SourceTypeGit
+	if err := service.checkOwner(ctx, testScope, source); err != nil {
+		t.Fatalf("adapter leak: %v", err)
+	}
+}

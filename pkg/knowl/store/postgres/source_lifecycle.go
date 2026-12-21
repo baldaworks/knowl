@@ -116,14 +116,15 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	additionCount := 0
 	for _, item := range normalized.Desired {
 		current, exists := existingByOwner[item.Owner]
-		if !exists || current.State != knowl.SourceLifecycleActive {
+		if !exists || (current.State != knowl.SourceLifecycleActive && current.State != knowl.SourceLifecycleSuperseded) {
 			additionCount++
 		}
 	}
 	for _, current := range existing {
 		item, wanted := desired[current.Owner]
-		if wanted {
-			delete(desired, current.Owner)
+		delete(desired, current.Owner)
+		// A configured predecessor stays superseded. Keep its original evidence separate from the current configuration.
+		if wanted && current.State != knowl.SourceLifecycleSuperseded {
 			if current.State == knowl.SourceLifecycleActive && current.ConfigDigest == item.ConfigDigest {
 				next := current
 				next.AuthorityGeneration, next.AuthorityEpoch, next.UpdatedAt = normalized.AuthorityGeneration, nextEpoch, normalized.UpdatedAt
@@ -231,7 +232,7 @@ WHERE scope = ? AND adapter = ? AND source_id = ? AND state = 'active' AND autho
 		if app.ValidateSourceLifecycle(next) != nil {
 			return app.ErrSourceLifecycleInvalid
 		}
-		result, execErr := sourceExec(ctx, tx, `UPDATE knowl_source_lifecycle SET authority_generation = ?, authority_epoch = ?, updated_at = ? WHERE scope = ? AND adapter = ? AND source_id = ? AND state = ? AND authority_epoch = ?`, normalized.AuthorityGeneration, nextEpoch, updatedAt, normalized.Scope, current.Owner.Adapter, current.Owner.SourceID, current.State, current.AuthorityEpoch)
+		result, execErr := sourceExec(ctx, tx, `UPDATE knowl_source_lifecycle SET authority_generation = ?, authority_epoch = ?, updated_at = ?, superseded_config_digest = ? WHERE scope = ? AND adapter = ? AND source_id = ? AND state = ? AND authority_epoch = ?`, normalized.AuthorityGeneration, nextEpoch, updatedAt, item.ConfigDigest, normalized.Scope, current.Owner.Adapter, current.Owner.SourceID, current.State, current.AuthorityEpoch)
 		if execErr != nil {
 			return fmt.Errorf("refresh retired lifecycle authority: %w", execErr)
 		}

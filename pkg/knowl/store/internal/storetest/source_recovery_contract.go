@@ -36,6 +36,21 @@ func sourceRecoveryFixture(t *testing.T, h SourceLifecycleHarness, suffix string
 	t.Helper()
 	scope := knowl.ScopeRef(string(h.Scope) + suffix)
 	at := time.Unix(1_850_000_000, 0).UTC()
+	desired := []app.DesiredSourceOwner{{Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "current_git"}, ConfigDigest: strings.Repeat("b", 64)}}
+	authority := reconcileLifecycle(t, t.Context(), h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: desired, UpdatedAt: at.Add(time.Second)})
+	active := requireLifecycle(t, t.Context(), h.Store, scope, desired[0].Owner)
+	if ready {
+		var err error
+		active, err = h.Store.MarkSourceLifecycleReady(t.Context(), app.SourceLifecycleReadyUpdate{Scope: scope, Owner: active.Owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: at.Add(2 * time.Second)})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return recoveryFixture{request: reserveOrphan(t, h, scope, at, authority), active: active}
+}
+
+func reserveOrphan(t *testing.T, h SourceLifecycleHarness, scope knowl.ScopeRef, at time.Time, authority knowl.SourceLifecycleAuthority) app.SourceLifecycleRecoveryRequest {
+	t.Helper()
 	sourceID := knowl.SourceID("historical_fs")
 	source := knowl.AcceptedSource{Scope: scope, Source: knowl.SourceRef{Adapter: string(knowl.SourceAdapterFilesystem), ID: string(sourceID) + "/doc.md"},
 		Version: knowl.SourceVersion{Version: "v1", Digest: strings.Repeat("a", 64)}, MediaType: "text/markdown", ManifestRef: "raw/old/manifest.yaml",
@@ -52,17 +67,8 @@ func sourceRecoveryFixture(t *testing.T, h SourceLifecycleHarness, suffix string
 	if err != nil {
 		t.Fatal(err)
 	}
-	desired := []app.DesiredSourceOwner{{Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "current_git"}, ConfigDigest: strings.Repeat("b", 64)}}
-	authority := reconcileLifecycle(t, t.Context(), h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: desired, UpdatedAt: at.Add(time.Second)})
-	active := requireLifecycle(t, t.Context(), h.Store, scope, desired[0].Owner)
-	if ready {
-		active, err = h.Store.MarkSourceLifecycleReady(t.Context(), app.SourceLifecycleReadyUpdate{Scope: scope, Owner: active.Owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: active.ActivatedEpoch, ConfigDigest: active.ConfigDigest, ReadyAt: at.Add(2 * time.Second)})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	return recoveryFixture{request: app.SourceLifecycleRecoveryRequest{Scope: scope, Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: sourceID},
-		AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, OperationID: reserved.ID, Source: source, PageID: "concepts/shared", PageDigest: strings.Repeat("c", 64), RecoveredAt: at.Add(3 * time.Second)}, active: active}
+	return app.SourceLifecycleRecoveryRequest{Scope: scope, Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: sourceID},
+		AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, OperationID: reserved.ID, Source: source, PageID: "concepts/shared", PageDigest: strings.Repeat("c", 64), RecoveredAt: at.Add(3 * time.Second)}
 }
 
 func RunSourceLifecycleRecoveryContract(t *testing.T, h SourceLifecycleRecoveryHarness) {
@@ -323,4 +329,44 @@ func requireRecoveryProof(t *testing.T, h SourceLifecycleRecoveryHarness, reques
 		t.Fatalf("stored proof is not independently verifiable: %v", err)
 	}
 	return payload
+}
+
+func CheckHistoricalHandoff(t *testing.T, h SourceLifecycleRecoveryHarness) {
+	fixture := sourceRecoveryFixture(t, h.SourceLifecycleHarness, "_verified", false)
+	req := fixture.request
+	ctx := t.Context()
+	store := h.Store.(app.SourceLifecycleRecoveryStore)
+	run := newContractRun(req.Scope, "newfs", "historical-handoff", req.RecoveredAt.Add(time.Second))
+	next := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: run.SourceID}
+	desired := []app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest, Supersedes: []knowl.SourceOwner{req.Owner}}}
+	a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: req.Scope, Desired: desired, ExpectedAuthorityEpoch: req.AuthorityEpoch, UpdatedAt: req.RecoveredAt})
+	req.AuthorityEpoch, req.AuthorityGeneration = a.Epoch, a.Generation
+	if _, err := store.RecoverSourceLifecycle(ctx, req); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("premature recovery: %v", err)
+	}
+	if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: run, Type: knowl.SourceTypeFilesystem}); err != nil {
+		t.Fatal(err)
+	}
+	d := contractDocumentState(req.Scope, run.SourceID, "file.png", run.ID, "v1", run.StartedAt)
+	d.AcceptedSource.MediaType = "image/png"
+	d.MaintenanceOperationID, d.MaintenanceGeneration, d.MaintenanceRevision = "", "", ""
+	finishContractRun(t, ctx, h.Legacy, run, d, "generation", run.StartedAt)
+	req.RecoveredAt = run.StartedAt.Add(5 * time.Second)
+	page, err := store.OrphanSourceOperations(ctx, app.OrphanSourceOperationReadRequest{Scope: req.Scope, Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.Items[0].Source != req.Source {
+		t.Fatalf("missing evidence: %v", err)
+	}
+	changed := req
+	changed.Source.ManifestRef = "raw/forged.json"
+	if _, err := store.RecoverSourceLifecycle(ctx, changed); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("forged evidence: %v", err)
+	}
+	state, err := store.RecoverSourceLifecycle(ctx, req)
+	if err != nil || state.State != knowl.SourceLifecycleSuperseded || state.RecoveryProofDigest == "" || requireLifecycle(t, ctx, h.Store, req.Scope, next).Ready {
+		t.Fatalf("historical handoff: %v %v", state.State, err)
+	}
+	peer := h.OpenPeer(t)
+	if replay, err := peer.(app.SourceLifecycleRecoveryStore).RecoverSourceLifecycle(ctx, req); err != nil || replay != state {
+		t.Fatalf("replay: %v", err)
+	}
 }

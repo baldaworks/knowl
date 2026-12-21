@@ -24,6 +24,7 @@ func TestSQLiteSourceLifecycleRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	storetest.CheckHistoricalHandoff(t, recoveryHarness(t, store))
 	storetest.RunSourceLifecycleRecoveryContract(t, storetest.SourceLifecycleRecoveryHarness{SourceLifecycleHarness: storetest.SourceLifecycleHarness{Store: store, Legacy: store, Scope: "sqlite_recovery", OpenPeer: func(t *testing.T) app.SourceLifecycleStore {
 		t.Helper()
 		peer, err := Open(context.Background(), path)

@@ -16,6 +16,7 @@ type Owner struct {
 	ActivatedEpoch uint64            `yaml:"activated_epoch"`
 }
 type Stamp struct {
+	Retained   []string       `yaml:"retained,omitempty"`
 	Scope      knowl.ScopeRef `yaml:"scope"`
 	Generation string         `yaml:"generation"`
 	Epoch      uint64         `yaml:"epoch"`

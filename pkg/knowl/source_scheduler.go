@@ -166,6 +166,9 @@ func (scheduler *sourceScheduler) runScoped(ctx context.Context, scope domain.Sc
 	defer scheduler.finishAttempt()
 	startedAt := scheduler.options.now()
 	result, err := scheduler.syncSource(ctx, scope, source)
+	if errors.Is(err, reconcile.ErrSourceSuperseded) {
+		return result, err
+	}
 	duration := scheduler.options.now().Sub(startedAt)
 	if duration < 0 {
 		duration = 0
@@ -195,7 +198,7 @@ func (scheduler *sourceScheduler) worker(ctx context.Context, scope domain.Scope
 	}
 	for {
 		_, err := scheduler.runScoped(ctx, scope, source, trigger)
-		if ctx.Err() != nil {
+		if errors.Is(err, reconcile.ErrSourceSuperseded) || ctx.Err() != nil {
 			return
 		}
 		if err != nil {

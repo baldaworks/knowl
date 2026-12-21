@@ -641,7 +641,24 @@ invalid. For example, another source in this scope cannot also declare
 `{adapter: git, id: old}`. Stop older writers before upgrading and restore the
 matching database and workspace backup if rolling back.
 
-A historical owner can be absent from lifecycle state, for example after an
+A successful full sync activates a declared handoff once all live textual
+documents have exact durable maintenance reservations. A failed reservation
+from an earlier policy qualifies when the bound operation and descriptor
+still match. Activation keeps failed operations failed and leaves ordinary
+readiness unchanged. Missing evidence or a changed declaration keeps the
+handoff pending until a matching sync completes.
+
+For a missing predecessor, the worker also verifies a current page citation,
+the accepted operation and the original raw bytes before recording the
+handoff. The successor run and the predecessor’s `superseded` state are
+recorded together. Scheduled sync stops for that owner. Existing pages remain
+searchable and may retain their own citations. Copying a citation to another
+page or restoring a removed citation fails validation. Removing the declaration
+after activation preserves the binding and keeps the predecessor protected.
+Restore a matching pre-upgrade backup and binary to roll back an activated
+handoff.
+
+Outside a declared handoff, a historical owner can be absent from lifecycle state, for example after an
 adapter change predating lifecycle bootstrap. The regular retirement worker
 also scans durable accepted source operations in bounded operation-ID windows.
 It creates a missing exact owner as `retiring` only when that operation matches
@@ -658,7 +675,7 @@ bounded canonical preimage remains private durable audit metadata even if the
 page later disappears or a genuine configured activation clears the live proof
 binding. Raw revisions and accepted operation history remain intact.
 
-Recovery conservatively waits for all current active owners' accepted-sync
+Ordinary recovery conservatively waits for all current active owners' accepted-sync
 readiness. Readiness means sync acceptance and durable maintenance reservation
 (or replay/convergence), not that every maintenance operation has committed.
 Queued or failed maintenance may still need the retirement to finish first.

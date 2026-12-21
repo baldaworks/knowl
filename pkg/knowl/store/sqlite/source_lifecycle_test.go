@@ -71,14 +71,11 @@ func TestSQLiteSourceLifecycleMigrationBootstrapsAndPreservesLegacyRows(t *testi
 	now := time.Unix(1_810_000_000, 0).UTC()
 	timestamp := formatTime(now)
 	digest := strings.Repeat("a", 64)
-	legacyStore := &Store{db: db}
 	for _, run := range []knowl.SyncRun{
 		{ID: "migration-run", Scope: lifecycleMigrationScope, SourceID: lifecycleMigrationSource, ConfigDigest: digest, Status: knowl.SyncStatusScanning, StartedAt: now, UpdatedAt: now},
 		{ID: "replacement-run", Scope: lifecycleReplacementScope, SourceID: lifecycleMigrationSource, ConfigDigest: digest, Status: knowl.SyncStatusScanning, StartedAt: now, UpdatedAt: now},
 	} {
-		if _, replay, err := legacyStore.BeginSync(ctx, app.BeginSyncRequest{Run: run, Type: knowl.SourceTypeFilesystem}); err != nil || replay {
-			t.Fatalf("create legacy source %q: replay=%v err=%v", run.Scope, replay, err)
-		}
+		storetest.SeedLegacyRun(t, db, run, formatTime(run.StartedAt))
 	}
 	accepted := knowl.AcceptedSource{
 		Scope:   lifecycleMigrationScope,
@@ -213,7 +210,6 @@ func TestSQLiteSourceReadinessMigrationResumesLegacyPreparedStages(t *testing.T)
 	if _, err := provider.UpTo(ctx, 22); err != nil {
 		t.Fatal(err)
 	}
-	legacy := &Store{db: db}
 	base := time.Unix(1_820_000_000, 0).UTC()
 	const scope = knowl.ScopeRef("legacy_readiness_migration")
 	tests := []struct {
@@ -232,9 +228,7 @@ func TestSQLiteSourceReadinessMigrationResumesLegacyPreparedStages(t *testing.T)
 			ConfigDigest: strings.Repeat(string(rune('a'+index)), 64), Status: knowl.SyncStatusScanning,
 			StartedAt: base, UpdatedAt: base,
 		}
-		if _, _, err := legacy.BeginSync(ctx, app.BeginSyncRequest{Run: run, Type: knowl.SourceTypeFilesystem}); err != nil {
-			t.Fatalf("seed %s run: %v", test.name, err)
-		}
+		storetest.SeedLegacyRun(t, db, run, formatTime(run.StartedAt))
 		state := app.PreparedSyncState{
 			RunID: run.ID, Scope: scope, SourceID: sourceID, CompleteScan: true,
 			Checkpoint: "legacy-checkpoint", PreparedAt: base,
@@ -259,9 +253,7 @@ candidate_digest = ?, checkpoint = ?, content_generation = ?, updated_at = ? WHE
 		ID: "legacy-mismatch", Scope: scope, SourceID: "legacy-mismatch", ConfigDigest: strings.Repeat("f", 64),
 		Status: knowl.SyncStatusScanning, StartedAt: base, UpdatedAt: base,
 	}
-	if _, _, err := legacy.BeginSync(ctx, app.BeginSyncRequest{Run: mismatchRun, Type: knowl.SourceTypeFilesystem}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.SeedLegacyRun(t, db, mismatchRun, formatTime(mismatchRun.StartedAt))
 	if _, err := db.ExecContext(ctx, `UPDATE knowl_sync_runs SET status = ?, complete_scan = 1,
 candidate_digest = ?, checkpoint = ?, updated_at = ? WHERE run_id = ?`, knowl.SyncStatusPrepared,
 		strings.Repeat("e", 64), "legacy-checkpoint", formatTime(base), mismatchRun.ID); err != nil {
