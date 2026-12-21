@@ -26,7 +26,9 @@ func (store *Store) OrphanSourceOperations(ctx context.Context, request app.Orph
  WHERE scope = ? AND work_kind = ? AND source_adapter IN ('wiki-filesystem', 'git', 'llms-txt')
  AND configured_source_id <> '' AND operation_id COLLATE "C" > ?
  AND NOT EXISTS (SELECT 1 FROM knowl_source_supersession AS binding WHERE binding.scope = operation.scope
-  AND binding.predecessor_adapter = operation.source_adapter AND binding.predecessor_id = operation.configured_source_id)
+  AND binding.predecessor_adapter = operation.source_adapter AND binding.predecessor_id = operation.configured_source_id
+  AND NOT EXISTS (SELECT 1 FROM knowl_sources s JOIN knowl_sync_runs r ON r.run_id=s.last_success_run_id
+    WHERE s.scope=binding.scope AND s.source_id=binding.successor_id AND binding.phase='pending' AND r.handoff_epoch>=binding.generation))
  AND NOT EXISTS (SELECT 1 FROM knowl_source_lifecycle AS lifecycle WHERE lifecycle.scope = operation.scope
   AND lifecycle.adapter = operation.source_adapter AND lifecycle.source_id = operation.configured_source_id)
  ORDER BY operation_id COLLATE "C" LIMIT ?`, request.Scope, knowl.WorkSourceMaintenance, request.After, request.Limit)
@@ -107,7 +109,7 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 	}
 	current, err := scanPostgresSourceLifecycle(sourceQueryRow(ctx, tx, `SELECT `+sourceLifecycleColumns+` FROM knowl_source_lifecycle WHERE scope=? AND adapter=? AND source_id=?`, request.Scope, request.Owner.Adapter, request.Owner.SourceID))
 	if err == nil {
-		if current.State == knowl.SourceLifecycleRetiring && current.RecoveryProofDigest == proof {
+		if (current.State == knowl.SourceLifecycleRetiring || current.State == knowl.SourceLifecycleSuperseded) && current.RecoveryProofDigest == proof {
 			return current, nil
 		}
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
@@ -115,7 +117,8 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 	if !errors.Is(err, sql.ErrNoRows) {
 		return knowl.SourceLifecycle{}, err
 	}
-	if err := supersession.Guard(ctx, tx, request.Scope, request.Owner); err != nil {
+	protected, err := supersession.Protected(ctx, tx, request.Scope, request.Owner)
+	if err != nil {
 		return knowl.SourceLifecycle{}, err
 	}
 	var configuredID knowl.SourceID
@@ -134,45 +137,57 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 	if descriptor.Kind != knowl.WorkSourceMaintenance || readywork.Validate(request.Scope, key, descriptor) != nil || descriptor.Source != request.Source || configuredID != request.Owner.SourceID {
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
 	}
-	// Historical rollout membership is unknowable. Conservatively wait for all
-	// current accepted-sync readiness before recovery rather than inventing a
-	// replacement relation or waiting for maintenance operations to commit.
-	rows, err := sourceQuery(ctx, tx, `SELECT `+sourceLifecycleColumns+` FROM knowl_source_lifecycle WHERE scope=? AND state='active' LIMIT 129`, request.Scope)
-	if err != nil {
-		return knowl.SourceLifecycle{}, err
-	}
-	desired := make([]app.DesiredSourceOwner, 0)
-	unready := false
-	for rows.Next() {
-		active, scanErr := scanPostgresSourceLifecycle(rows)
-		if scanErr != nil {
-			_ = rows.Close()
-			return knowl.SourceLifecycle{}, scanErr
+	stateKind := knowl.SourceLifecycleRetiring
+	if protected {
+		accepted, err := supersession.Accept(ctx, tx, request.Scope, request.Owner, "", scanExecution)
+		if err != nil {
+			return knowl.SourceLifecycle{}, err
 		}
-		if len(desired) >= 128 || active.AuthorityGeneration != authority.Generation || active.AuthorityEpoch != authority.Epoch {
-			_ = rows.Close()
+		if !accepted {
 			return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
 		}
-		desired = append(desired, app.DesiredSourceOwner{Owner: active.Owner, ConfigDigest: active.ConfigDigest})
-		unready = unready || !active.Ready
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return knowl.SourceLifecycle{}, err
-	}
-	if err := rows.Close(); err != nil {
-		return knowl.SourceLifecycle{}, err
-	}
-	// The persisted active inventory must reproduce the authority fence. In
-	// particular, recovery cannot fill a missing current desired owner as retiring.
-	if app.SourceLifecycleGeneration(desired) != authority.Generation {
-		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
-	}
-	if unready {
-		return knowl.SourceLifecycle{}, app.ErrSourceReplacementNotReady
+		stateKind = knowl.SourceLifecycleSuperseded
+	} else {
+		// Historical rollout membership is unknowable. Conservatively wait for all
+		// current accepted-sync readiness before recovery rather than inventing a
+		// replacement relation or waiting for maintenance operations to commit.
+		rows, err := sourceQuery(ctx, tx, `SELECT `+sourceLifecycleColumns+` FROM knowl_source_lifecycle WHERE scope=? AND state='active' LIMIT 129`, request.Scope)
+		if err != nil {
+			return knowl.SourceLifecycle{}, err
+		}
+		desired := make([]app.DesiredSourceOwner, 0)
+		unready := false
+		for rows.Next() {
+			active, scanErr := scanPostgresSourceLifecycle(rows)
+			if scanErr != nil {
+				_ = rows.Close()
+				return knowl.SourceLifecycle{}, scanErr
+			}
+			if len(desired) >= 128 || active.AuthorityGeneration != authority.Generation || active.AuthorityEpoch != authority.Epoch {
+				_ = rows.Close()
+				return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
+			}
+			desired = append(desired, app.DesiredSourceOwner{Owner: active.Owner, ConfigDigest: active.ConfigDigest})
+			unready = unready || !active.Ready
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return knowl.SourceLifecycle{}, err
+		}
+		if err := rows.Close(); err != nil {
+			return knowl.SourceLifecycle{}, err
+		}
+		// The persisted active inventory must reproduce the authority fence. In
+		// particular, recovery cannot fill a missing current desired owner as retiring.
+		if app.SourceLifecycleGeneration(desired) != authority.Generation {
+			return knowl.SourceLifecycle{}, app.ErrSourceLifecycleConflict
+		}
+		if unready {
+			return knowl.SourceLifecycle{}, app.ErrSourceReplacementNotReady
+		}
 	}
 	at := request.RecoveredAt.UTC()
-	state := knowl.SourceLifecycle{Scope: request.Scope, Owner: request.Owner, State: knowl.SourceLifecycleRetiring, RecoveryProofDigest: proof,
+	state := knowl.SourceLifecycle{Scope: request.Scope, Owner: request.Owner, State: stateKind, RecoveryProofDigest: proof,
 		AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedGeneration: authority.Generation, ActivatedEpoch: authority.Epoch,
 		RetirementGeneration: proof, RetirementEpoch: authority.Epoch, ActivatedAt: at, RetiringAt: at, UpdatedAt: at}
 	if err := app.ValidateSourceLifecycle(state); err != nil {
@@ -180,7 +195,7 @@ func (store *Store) RecoverSourceLifecycle(ctx context.Context, request app.Sour
 	}
 	_, err = sourceExec(ctx, tx, `INSERT INTO knowl_source_lifecycle (scope,adapter,source_id,state,config_digest,recovery_proof_digest,recovery_proof_payload,authority_generation,authority_epoch,
  activated_generation,activated_epoch,retirement_generation,retirement_epoch,activated_at,retiring_at,updated_at)
- VALUES (?,?,?,'retiring','',?,?,?,?,?,?,?,?,?,?,?)`, state.Scope, state.Owner.Adapter, state.Owner.SourceID, proof, payload, state.AuthorityGeneration, state.AuthorityEpoch,
+ VALUES (?,?,?,?,'',?,?,?,?,?,?,?,?,?,?,?)`, state.Scope, state.Owner.Adapter, state.Owner.SourceID, state.State, proof, payload, state.AuthorityGeneration, state.AuthorityEpoch,
 		state.ActivatedGeneration, state.ActivatedEpoch, state.RetirementGeneration, state.RetirementEpoch, formatTime(at), formatTime(at), formatTime(at))
 	if err != nil {
 		return knowl.SourceLifecycle{}, fmt.Errorf("insert recovered retiring source: %w", err)

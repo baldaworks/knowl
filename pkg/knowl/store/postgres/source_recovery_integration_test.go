@@ -45,6 +45,7 @@ func TestPostgresSourceRecoveryWithTestcontainers(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
+		storetest.CheckHistoricalHandoff(t, postgresRecoveryHarness(store, scoped))
 		storetest.RunSourceLifecycleRecoveryContract(t, postgresRecoveryHarness(store, scoped))
 	})
 	t.Run("hierarchy_retry", func(t *testing.T) {
