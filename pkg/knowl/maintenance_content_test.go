@@ -561,7 +561,9 @@ func ordinaryAuthorityFixture(t *testing.T) (*hostMaintenanceContent, knowl.Vali
 }
 
 func TestSupersededCitationRequiresOriginalPage(t *testing.T) {
-	for _, variant := range []string{"retain", "copy", "restore", "changed", "activated", "declared"} {
+	const activated, copyCase, restoreCase = "activated", "copy", "restore"
+	const declarationOnly, retainCase, changedCase = "declaration only", "retain", "changed"
+	for _, variant := range []string{retainCase, copyCase, restoreCase, changedCase, activated, declarationOnly} {
 		t.Run(variant, func(t *testing.T) {
 			ctx := t.Context()
 			w, plan, reader := ordinaryAuthorityFixture(t)
@@ -577,19 +579,19 @@ func TestSupersededCitationRequiresOriginalPage(t *testing.T) {
 					reader.states[owner] = state
 				}
 			}
-			if variant != "activated" {
+			if variant != activated {
 				activate()
 			}
 			switch variant {
-			case "copy":
+			case copyCase:
 				plan.Edits = []knowl.FileEdit{{Path: testPageOnePath, Content: validWorkspacePage(testPageOneID, "Copy", ref, "")}}
-			case "restore":
+			case restoreCase:
 				writeMaintenanceFixture(t, w, maintenanceTestPagePath, validWorkspacePage("entities/late", "Removed", acceptStructuredWorkspaceSource(t, w, "other", "new.md", "v2"), ""))
-			case "declared":
+			case declarationOnly:
 				plan.Edits = nil
 			}
 			staged, err := w.StagePlan(ctx, plan)
-			if variant == "copy" || variant == "restore" || variant == "declared" {
+			if variant == copyCase || variant == restoreCase || variant == declarationOnly {
 				if !errors.Is(err, app.ErrMaintenanceAuthorityRejected) {
 					t.Fatalf("stage: %v", err)
 				}
@@ -598,15 +600,15 @@ func TestSupersededCitationRequiresOriginalPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if variant == "activated" {
+			if variant == activated {
 				activate()
 			}
-			if variant == "changed" {
+			if variant == changedCase {
 				original = validWorkspacePage("entities/late", "Concurrent", ref, "")
 				writeMaintenanceFixture(t, w, maintenanceTestPagePath, original)
 			}
 			_, err = w.Commit(ctx, staged)
-			if variant == "retain" {
+			if variant == retainCase {
 				if err != nil {
 					t.Fatal(err)
 				}

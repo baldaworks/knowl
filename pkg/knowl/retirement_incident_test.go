@@ -27,8 +27,8 @@ const incidentRetainedFacts = "Current Git runtime fact. Accepted application fa
 // Synthetic facts reproduce the original identities without copying incident
 // content. The only canonical cleanup runs through normal retirement publication.
 func TestLegacyFilesystemIncidentAutomaticallyRetiresAndRetriesThreeDocuments(t *testing.T) {
-	t.Run("ordinary", func(t *testing.T) { testLegacyIncident(t, false) })
-	t.Run("protected after staging", func(t *testing.T) { testLegacyIncident(t, true) })
+	t.Run("ordinary", func(t *testing.T) { testLegacyIncident(t, "ordinary") })
+	t.Run("protected after staging", func(t *testing.T) { testLegacyIncident(t, "protect") })
 }
 
 type incidentProtectionCommitter struct {
@@ -41,7 +41,13 @@ func (c incidentProtectionCommitter) RunRetirementApply(ctx context.Context, sta
 	return c.RetirementCommitter.RunRetirementApply(ctx, staged, prepare, complete)
 }
 
-func testLegacyIncident(t *testing.T, protect bool) {
+func TestVerifiedHandoffWithThreeFailedDocuments(t *testing.T) {
+	testLegacyIncident(t, "handoff")
+}
+
+func testLegacyIncident(t *testing.T, mode string) {
+	protect := mode == "protect"
+	handoff := mode == "handoff"
 	ctx := t.Context()
 	content, err := newMaintenanceTestContent(t.TempDir())
 	if err != nil {
@@ -80,7 +86,8 @@ func testLegacyIncident(t *testing.T, protect bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "incident.sqlite"))
+	dbPath := filepath.Join(t.TempDir(), "incident.sqlite")
+	store, err := sqlite.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +120,9 @@ func testLegacyIncident(t *testing.T, protect bool) {
 	at := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
 	owner := domain.SourceOwner{Adapter: domain.SourceAdapterGit, SourceID: incidentSourceID}
 	desired := []app.DesiredSourceOwner{{Owner: owner, ConfigDigest: strings.Repeat("a", 64)}}
+	if handoff {
+		desired[0].Supersedes = []domain.SourceOwner{{Adapter: domain.SourceAdapterFilesystem, SourceID: incidentSourceID}}
+	}
 	if err = store.ReconcileSourceLifecycles(ctx, app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: desired, AuthorityGeneration: app.SourceLifecycleGeneration(desired), UpdatedAt: at}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +130,10 @@ func testLegacyIncident(t *testing.T, protect bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.MarkSourceLifecycleReady(ctx, app.SourceLifecycleReadyUpdate{Scope: testScope, Owner: owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: authority.Epoch, ConfigDigest: desired[0].ConfigDigest, ReadyAt: at.Add(time.Second)}); err != nil {
-		t.Fatal(err)
+	if !handoff {
+		if _, err = store.MarkSourceLifecycleReady(ctx, app.SourceLifecycleReadyUpdate{Scope: testScope, Owner: owner, AuthorityGeneration: authority.Generation, AuthorityEpoch: authority.Epoch, ActivatedEpoch: authority.Epoch, ConfigDigest: desired[0].ConfigDigest, ReadyAt: at.Add(time.Second)}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	fence := newHostApplyCoordinator()
 	if err = bindMaintenanceTest(content, store, fence); err != nil {
@@ -192,6 +204,56 @@ func testLegacyIncident(t *testing.T, protect bool) {
 		t.Fatal(err)
 	}
 	recovered, err := store.SourceLifecycle(ctx, testScope, legacyOwner)
+	if handoff {
+		if err != nil || recovered.State != domain.SourceLifecycleSuperseded || recovered.RecoveryProofDigest == "" {
+			t.Fatalf("handoff: %v %v", recovered.State, err)
+		}
+		if _, err = coordinator.Advance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		peer, err := sqlite.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = peer.Close() })
+		if restored, err := peer.SourceLifecycle(ctx, testScope, legacyOwner); err != nil || restored != recovered {
+			t.Fatalf("restart: %v", err)
+		}
+		if successor, err := peer.SourceLifecycle(ctx, testScope, owner); err != nil || successor.Ready {
+			t.Fatal("ordinary readiness changed")
+		}
+		for _, r := range reservations {
+			if op, err := peer.Operation(ctx, testScope, r.OperationID); err != nil || op.Status != domain.StatusFailed {
+				t.Fatal("failed reservation retried")
+			}
+		}
+		if after, err := peer.Operation(ctx, testScope, history.ID); err != nil || !reflect.DeepEqual(originalOperation, after) {
+			t.Fatal("history changed")
+		}
+		if data, err := content.ReadSource(ctx, old, app.DefaultReadLimits()); err != nil || !bytes.Equal(data, oldBytes) || !bytes.Equal(rawBefore, mustReadHierarchyFile(t, content, old.ManifestRef)) {
+			t.Fatal("raw history changed")
+		}
+		found, err := peer.Search(ctx, testScope, "Obsolete", app.DefaultReadLimits(), nil)
+		if err != nil || !slices.ContainsFunc(found, func(p domain.PageReference) bool { return p.ID == incidentPageID }) {
+			t.Fatalf("search: %v", err)
+		}
+		current, err := content.ReadPages(ctx, testScope, []domain.PageID{incidentPageID}, app.DefaultReadLimits())
+		if err != nil || len(current) != 1 || !slices.Equal(current[0].SourceRefs, refs) {
+			t.Fatalf("citations: %v", err)
+		}
+		bootstrap.OperationID = "incident-preserve"
+		bootstrap.Edits = bootstrap.Edits[:1]
+		bootstrap.Edits[0].ExpectedDigest = current[0].Digest
+		bootstrap.Edits[0].Content = incidentMarkdown(incidentPageID, refs, "Updated. "+incidentRetainedFacts)
+		stage, err = content.StagePlan(ctx, bootstrap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = content.Commit(ctx, stage); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err != nil || recovered.State != domain.SourceLifecycleRetiring || recovered.ConfigDigest != "" || recovered.RecoveryProofDigest == "" {
 		t.Fatalf("recovered owner = %#v, %v", recovered, err)
 	}

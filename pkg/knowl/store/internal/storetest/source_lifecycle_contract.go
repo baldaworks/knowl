@@ -780,7 +780,9 @@ func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
 }
 
 func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
-	for _, test := range []string{"exact", "manifest", "missing", "generation", "stale", "active"} {
+	const activeOwner = "active"
+	const exactCase = "exact"
+	for _, test := range []string{exactCase, "manifest", "missing", "generation", "binding removed and restored", activeOwner} {
 		t.Run(test, func(t *testing.T) {
 			ctx := t.Context()
 			scope := knowl.ScopeRef(string(h.Scope) + "_handoff_" + test)
@@ -791,7 +793,7 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			initial := app.DesiredSourceOwner{Owner: old, ConfigDigest: run.ConfigDigest}
 			a := reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: []app.DesiredSourceOwner{initial}, UpdatedAt: at})
 			desired := []app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest, Supersedes: []knowl.SourceOwner{old}}}
-			if test == "active" {
+			if test == activeOwner {
 				desired = append(desired, initial)
 			}
 			reconcile := func(items []app.DesiredSourceOwner) {
@@ -813,7 +815,7 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				}
 				d.MaintenanceOperationID = reserved.ID
 				if err := h.Store.(interface {
-					Fail(context.Context, knowl.OperationID, knowl.Failure) error
+					Fail(ctx context.Context, id knowl.OperationID, failure knowl.Failure) error
 				}).Fail(ctx, reserved.ID, knowl.Failure{Class: testProviderFailureClass, Reason: testProviderFailureReason}); err != nil {
 					t.Fatal(err)
 				}
@@ -823,13 +825,33 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 				d.AcceptedSource.ManifestRef = "raw/another.json"
 			case "generation":
 				d.MaintenanceGeneration = strings.Repeat("a", 64)
-			case "stale":
+			case "binding removed and restored":
 				reconcile([]app.DesiredSourceOwner{{Owner: next, ConfigDigest: run.ConfigDigest}})
 				reconcile(desired)
 			}
 			finishContractRun(t, ctx, h.Legacy, run, d, "projected", at.Add(6*time.Second))
+			if test == exactCase {
+				prepared, err := h.Legacy.PreparedSync(ctx, scope, run.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				final := app.SyncFinalization{Scope: scope, SourceID: run.SourceID, RunID: run.ID, Generation: "projected", Checkpoint: prepared.Checkpoint, Counts: prepared.Counts, CandidateDigest: prepared.CandidateDigest, FinalizedAt: at.Add(time.Minute)}
+				before := requireLifecycle(t, ctx, h.Store, scope, old)
+				results := make(chan error, 2)
+				for range 2 {
+					go func() { _, err := h.Legacy.FinalizeSync(ctx, final); results <- err }()
+				}
+				for range 2 {
+					if err := <-results; err != nil {
+						t.Fatal(err)
+					}
+				}
+				if requireLifecycle(t, ctx, h.Store, scope, old) != before {
+					t.Fatal("replayed handoff changed predecessor")
+				}
+			}
 			got := requireLifecycle(t, ctx, h.OpenPeer(t), scope, old)
-			if (got.State == knowl.SourceLifecycleSuperseded) != (test == "exact" || test == "active") || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
+			if (got.State == knowl.SourceLifecycleSuperseded) != (test == exactCase || test == activeOwner) || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
 				t.Fatalf("unexpected activation %v", got.State)
 			}
 		})
