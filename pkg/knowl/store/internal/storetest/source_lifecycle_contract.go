@@ -23,6 +23,7 @@ const (
 
 // SourceLifecycleHarness binds the shared exact-owner lifecycle contract to one backend.
 type SourceLifecycleHarness struct {
+	Workspace    citationWorkspace
 	Store        app.SourceLifecycleStore
 	CheckVersion func(context.Context, citation.Version) error
 	Legacy       app.SourceStateStore

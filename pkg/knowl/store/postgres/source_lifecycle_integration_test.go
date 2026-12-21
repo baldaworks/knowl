@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	contentfs "github.com/baldaworks/knowl/pkg/knowl/content/fs"
 	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/storetest"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
@@ -350,8 +351,13 @@ func runSourceLifecyclePostgres(t *testing.T, dsn string) {
 		testPostgresReconcileScanConcurrency(t, dsn)
 	})
 	t.Run("contract", func(t *testing.T) {
+		workspace, err := contentfs.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
 		storetest.RunSourceLifecycleContract(t, storetest.SourceLifecycleHarness{
-			Store: store,
+			Workspace: workspace,
+			Store:     store,
 			CheckVersion: func(ctx context.Context, v citation.Version) error {
 				tx, err := store.db.BeginTx(ctx, nil)
 				if err != nil {

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
-	contentfs "github.com/baldaworks/knowl/pkg/knowl/content/fs"
 	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 	"gopkg.in/yaml.v3"
@@ -20,8 +19,15 @@ import (
 
 const damagedRaw = "raw"
 
+type citationWorkspace interface {
+	app.RetirementContentReader
+	Init() error
+	Root() string
+	AcceptSource(ctx context.Context, envelope knowl.SourceEnvelope) (knowl.AcceptedSource, error)
+}
+
 type scanningContent struct {
-	*contentfs.Workspace
+	app.RetirementContentReader
 	scan func()
 }
 
@@ -31,20 +37,17 @@ func (c *scanningContent) ReadSource(ctx context.Context, source knowl.AcceptedS
 		c.scan = nil
 		scan()
 	}
-	return c.Workspace.ReadSource(ctx, source, limits)
+	return c.RetirementContentReader.ReadSource(ctx, source, limits)
 }
 
 func checkCitations(t *testing.T, h SourceLifecycleHarness) {
 	ctx := t.Context()
-	root := t.TempDir()
-	ws, err := contentfs.New(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ws := h.Workspace
+	root := ws.Root()
 	if err := ws.Init(); err != nil {
 		t.Fatal(err)
 	}
-	content := &scanningContent{Workspace: ws}
+	content := &scanningContent{RetirementContentReader: ws}
 	scope := h.Scope + "_citations"
 	old := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "previous"}
 	next := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "current"}
