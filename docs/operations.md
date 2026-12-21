@@ -619,9 +619,27 @@ Configuration reconciliation keys owners by exact adapter and source ID. When
 an owner disappears it moves from `active` to `retiring` before page work can
 run. If the same configuration change adds another owner, every addition in
 that change must finish its own accepted sync and durable maintenance-readiness
-checkpoint before cleanup starts. This is readiness ordering, not a replacement
-mapping: no config field aliases owners or declares provenance equivalence.
+checkpoint before cleanup starts. This ordering applies to ordinary retirement.
 Removing an owner without an addition is a pure deletion and needs no such gate.
+
+To protect predecessor evidence before replacing an adapter, declare exact
+owners on the successor in the same scope. For example, under `knowl`:
+
+```yaml
+sources:
+  - id: wiki
+    type: git
+    git: {remote: https://example.org/wiki.git, ref: refs/heads/main}
+    supersedes: [{adapter: wiki-filesystem, id: wiki}, {adapter: git, id: old}]
+```
+
+This protects both predecessors while acceptance is pending, even if Git is
+unavailable. The declaration alone grants no citation authority and does not
+change Git identity. Only `adapter` and `id` are valid in each entry. Self-links,
+cycles and two successors claiming the same predecessor in one scope are
+invalid. For example, another source in this scope cannot also declare
+`{adapter: git, id: old}`. Stop older writers before upgrading and restore the
+matching database and workspace backup if rolling back.
 
 A historical owner can be absent from lifecycle state, for example after an
 adapter change predating lifecycle bootstrap. The regular retirement worker

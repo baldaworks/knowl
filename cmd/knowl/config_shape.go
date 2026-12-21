@@ -122,6 +122,7 @@ type OperatorConfig struct {
 
 // SourceConfig configures one named authoritative knowledge source.
 type SourceConfig struct {
+	Supersedes []knowltypes.SourceOwner  `mapstructure:"supersedes"`
 	Priority   knowltypes.SourcePriority `mapstructure:"priority"`
 	ID         knowltypes.SourceID       `mapstructure:"id"`
 	Type       knowltypes.SourceType     `mapstructure:"type"`
@@ -186,6 +187,7 @@ type SourceSyncConfig struct {
 }
 
 type rawSourceConfig struct {
+	Supersedes []map[string]any           `mapstructure:"supersedes"`
 	Priority   *knowltypes.SourcePriority `mapstructure:"priority"`
 	ID         knowltypes.SourceID        `mapstructure:"id"`
 	Type       knowltypes.SourceType      `mapstructure:"type"`
@@ -336,7 +338,16 @@ func normalizeSourceConfigs(configs []rawSourceConfig) ([]SourceConfig, error) {
 				return nil, fmt.Errorf("source %q priority: %w", config.ID, app.ErrSourceInvalid)
 			}
 		}
-		normalized = append(normalized, SourceConfig{
+		var predecessors []knowltypes.SourceOwner
+		for _, pair := range config.Supersedes {
+			adapter, a := pair["adapter"].(string)
+			id, b := pair["id"].(string)
+			if !a || !b || len(pair) != 2 {
+				return nil, fmt.Errorf("supersedes: %w", app.ErrSourceInvalid)
+			}
+			predecessors = append(predecessors, knowltypes.SourceOwner{Adapter: knowltypes.SourceAdapterID(adapter), SourceID: knowltypes.SourceID(id)})
+		}
+		normalized = append(normalized, SourceConfig{Supersedes: predecessors,
 			Priority: priority,
 			ID:       config.ID, Type: config.Type, Enabled: config.Enabled,
 			Filesystem: config.Filesystem, Git: config.Git, LLMSTxt: config.LLMSTxt,

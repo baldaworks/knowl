@@ -487,3 +487,28 @@ func indentYAML(value, prefix string) string {
 func strconvQuote(value string) string {
 	return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
 }
+
+func TestConfiguredSupersedes(t *testing.T) {
+	const source = "provider: codex\nsources:\n  - id: wiki\n    type: git\n    git: {remote: https://example.org/wiki.git, ref: refs/heads/main}\n"
+	before, err := hostConfig(loadTestConfig(t, testConfigOptions{knowl: source}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := hostConfig(loadTestConfig(t, testConfigOptions{knowl: source + "    supersedes: [{adapter: wiki-filesystem, id: wiki}, {adapter: git, id: old}]\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := after.Sources[0]
+	if len(got.Supersedes) != 2 || got.Supersedes[0].SourceID != "old" || got.ConfigDigest != before.Sources[0].ConfigDigest {
+		t.Fatal("wrong predecessors or changed Git digest")
+	}
+	for _, invalid := range []string{"[{adapter: git, id: wiki}]", "[{adapter: git, id: old, scope: elsewhere}]", "[{adapter: git}]", "[{adapter: unknown, id: old}]"} {
+		ctx, err := tryLoadTestConfig(t, testConfigOptions{knowl: source + "    supersedes: " + invalid + "\n"})
+		if err == nil {
+			_, err = hostConfig(ctx)
+		}
+		if err == nil {
+			t.Fatalf("accepted invalid supersedes %s", invalid)
+		}
+	}
+}

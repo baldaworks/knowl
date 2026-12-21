@@ -243,3 +243,28 @@ func TestEvaluateSourceRetirementReadinessOmitsHistoricalBootstrapRemovals(t *te
 		t.Fatalf("historical bootstrap gate = %#v, want only addition %#v", gate, addition.Owner)
 	}
 }
+
+func TestReconcileSupersedesGraph(t *testing.T) {
+	a := knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "a"}
+	b := knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "b"}
+	old := knowl.SourceOwner{Adapter: knowl.SourceAdapterFilesystem, SourceID: "a"}
+	for _, tc := range []struct {
+		first, second knowl.SourceOwner
+		valid         bool
+	}{
+		{b, a, false}, {old, old, false}, {a, old, false}, {old, a, true},
+	} {
+		d := []app.DesiredSourceOwner{
+			{Owner: a, ConfigDigest: strings.Repeat("a", 64), Supersedes: []knowl.SourceOwner{tc.first, tc.first}},
+			{Owner: b, ConfigDigest: strings.Repeat("b", 64), Supersedes: []knowl.SourceOwner{tc.second}},
+		}
+		got, err := app.NormalizeSourceLifecycleReconcile(app.SourceLifecycleReconcileRequest{Scope: lifecycleTestScope, Desired: d, AuthorityGeneration: app.SourceLifecycleGeneration(d), UpdatedAt: time.Now()})
+		if tc.valid {
+			if err != nil || len(got.Desired[0].Supersedes) != 1 {
+				t.Fatalf("valid chain: %#v %v", got, err)
+			}
+		} else if !errors.Is(err, app.ErrSourceLifecycleInvalid) {
+			t.Fatalf("invalid graph %#v: %v", tc, err)
+		}
+	}
+}

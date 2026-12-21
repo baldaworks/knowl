@@ -149,6 +149,20 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 		}
 		normalized = append(normalized, source)
 	}
+	desired := make([]app.DesiredSourceOwner, len(normalized))
+	for i, source := range normalized {
+		owner, err := app.SourceOwnerFromType(source.Type, source.ID)
+		if err != nil {
+			return nil, err
+		}
+		desired[i] = app.DesiredSourceOwner{Owner: owner, Supersedes: source.Supersedes}
+	}
+	if err := app.NormalizeSupersedes(desired); err != nil {
+		return nil, fmt.Errorf("supersedes: %w", err)
+	}
+	for i := range normalized {
+		normalized[i].Supersedes = desired[i].Supersedes
+	}
 	return normalized, nil
 }
 

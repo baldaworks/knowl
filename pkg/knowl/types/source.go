@@ -97,6 +97,7 @@ const (
 
 // Source describes one configured authoritative source.
 type Source struct {
+	Supersedes   []SourceOwner    `json:"supersedes,omitempty"`
 	Priority     SourcePriority   `json:"priority,omitempty"`
 	ID           SourceID         `json:"id"`
 	Type         SourceType       `json:"type"`
