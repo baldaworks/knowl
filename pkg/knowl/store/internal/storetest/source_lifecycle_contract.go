@@ -741,19 +741,13 @@ func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
 	if replay := reconcileLifecycle(t, ctx, peer, req); replay.Epoch != pending.Epoch {
 		t.Fatal("epoch changed on replay")
 	}
-	protection, ok := peer.(interface {
-		SourceProtected(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (bool, error)
-	})
-	if !ok {
-		t.Fatal("protection unavailable")
-	}
 	verify := func(want bool) {
 		t.Helper()
 		for _, who := range []knowl.SourceOwner{old, absent} {
-			if got, err := protection.SourceProtected(ctx, scope, who); err != nil || got != want {
+			if got, err := peer.SourceProtected(ctx, scope, who); err != nil || got != want {
 				t.Fatalf("protected=%t err=%v", got, err)
 			}
-			if got, err := protection.SourceProtected(ctx, h.Scope, who); err != nil || got {
+			if got, err := peer.SourceProtected(ctx, h.Scope, who); err != nil || got {
 				t.Fatalf("other scope protected=%t err=%v", got, err)
 			}
 		}

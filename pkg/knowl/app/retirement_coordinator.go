@@ -261,6 +261,10 @@ func (coordinator *SourceRetirementCoordinator) advanceOwner(ctx context.Context
 	if state.State != knowl.SourceLifecycleRetiring {
 		return result, nil
 	}
+	protected, err := coordinator.lifecycles.SourceProtected(ctx, coordinator.scope, owner)
+	if err != nil || protected {
+		return result, err
+	}
 	if state.ReplacementPending != 0 {
 		result.BlockerCode = RetirementReplacementNotReadyCode
 		return result, ErrSourceReplacementNotReady
@@ -291,13 +295,16 @@ func (coordinator *SourceRetirementCoordinator) advanceOwner(ctx context.Context
 		}
 		return result, err
 	}
-	for _, item := range page.Items {
-		reservation, reserveErr := coordinator.pages.Reserve(ctx, coordinator.scope, owner, state.RetirementGeneration, item.ID)
+	if len(page.Items) > 0 {
+		release, acquireErr := acquireApplyScope(ctx, coordinator.applyCoordinator, coordinator.scope)
+		if acquireErr != nil {
+			return result, acquireErr
+		}
+		reserveErr := coordinator.reservePages(ctx, state, page.Items, &result)
+		release()
 		if reserveErr != nil {
 			return result, reserveErr
 		}
-		result.Reserved++
-		coordinator.wake(reservation.ID)
 	}
 	matches := state.ScanRoundMatches + int64(len(page.Items))
 	if !page.EOF {
@@ -339,13 +346,8 @@ func (coordinator *SourceRetirementCoordinator) finalizeZero(ctx context.Context
 		return result, err
 	}
 	if len(page.Items) != 0 || !page.EOF || !page.Authoritative {
-		for _, item := range page.Items {
-			reservation, reserveErr := coordinator.pages.Reserve(ctx, coordinator.scope, current.Owner, current.RetirementGeneration, item.ID)
-			if reserveErr != nil {
-				return result, reserveErr
-			}
-			result.Reserved++
-			coordinator.wake(reservation.ID)
+		if err := coordinator.reservePages(ctx, current, page.Items, &result); err != nil {
+			return result, err
 		}
 		matches := current.ScanRoundMatches + int64(len(page.Items))
 		cursor := current.ScanCursor
@@ -620,4 +622,32 @@ func monotonicRetirementTime(candidate time.Time, predecessors ...time.Time) tim
 		}
 	}
 	return result
+}
+
+// reservePages runs under the scope fence. A shared page still counts as a
+// match until every cited owner is eligible for retirement planning.
+func (coordinator *SourceRetirementCoordinator) reservePages(ctx context.Context, state knowl.SourceLifecycle, items []CanonicalPageProvenance, result *SourceRetirementAdvanceResult) error {
+	for _, item := range items {
+		protected := false
+		for _, owner := range item.Owners {
+			blocked, err := coordinator.lifecycles.SourceProtected(ctx, coordinator.scope, owner)
+			if err != nil {
+				return err
+			}
+			if blocked {
+				protected = true
+				break
+			}
+		}
+		if protected {
+			continue
+		}
+		reservation, err := coordinator.pages.Reserve(ctx, coordinator.scope, state.Owner, state.RetirementGeneration, item.ID)
+		if err != nil {
+			return err
+		}
+		result.Reserved++
+		coordinator.wake(reservation.ID)
+	}
+	return nil
 }

@@ -94,6 +94,9 @@ func (service *RetirementPageService) Reserve(
 	if err := contextErr(ctx); err != nil {
 		return OperationReservation{}, err
 	}
+	if err := checkRetirementProtection(ctx, service.lifecycles, scope, owner); err != nil {
+		return OperationReservation{}, err
+	}
 	state, err := service.lifecycles.SourceLifecycle(ctx, scope, owner)
 	if err != nil || ValidateSourceLifecycle(state) != nil || state.Scope != scope || state.Owner != owner ||
 		state.State != knowl.SourceLifecycleRetiring || state.RetirementGeneration != retirementGeneration ||
@@ -262,6 +265,9 @@ func (service *RetirementPageService) prepareRequest(ctx context.Context, descri
 		owner := knowl.SourceOwner{Adapter: knowl.SourceAdapterID(source.Source.Adapter), SourceID: source.SourceDocument.SourceID}
 		if owner == payload.Owner {
 			triggerFound = true
+		}
+		if err := checkRetirementProtection(ctx, service.lifecycles, scope, owner); err != nil {
+			return RetirementPlanningRequest{}, false, []knowl.MaintenanceDiagnostic{{Code: RetirementLifecycleConflictCode, Path: page.Path, Target: ref}}, err
 		}
 		state, stateErr := service.lifecycles.SourceLifecycle(ctx, scope, owner)
 		if stateErr != nil {

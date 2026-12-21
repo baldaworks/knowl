@@ -43,8 +43,7 @@ var (
 // SourceLifecycleStore owns durable state for exact adapter-qualified owners.
 type SourceLifecycleStore interface {
 	ReconcileSourceLifecycles(ctx context.Context, request SourceLifecycleReconcileRequest) error
-	SourceLifecycleAuthority(ctx context.Context, scope knowl.ScopeRef) (knowl.SourceLifecycleAuthority, error)
-	SourceLifecycle(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (knowl.SourceLifecycle, error)
+	SourceLifecycleReader
 	SourceLifecycles(ctx context.Context, scope knowl.ScopeRef, options SourceLifecycleListOptions) ([]knowl.SourceLifecycle, error)
 	MarkSourceLifecycleReady(ctx context.Context, update SourceLifecycleReadyUpdate) (knowl.SourceLifecycle, error)
 	UpdateSourceRetirement(ctx context.Context, update SourceRetirementUpdate) (knowl.SourceLifecycle, error)

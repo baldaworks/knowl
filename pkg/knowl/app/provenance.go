@@ -72,10 +72,11 @@ type CanonicalProvenanceLimits struct {
 // CanonicalPageProvenance is the exact current precondition and provenance of
 // one matching canonical page.
 type CanonicalPageProvenance struct {
-	ID         knowl.PageID `json:"id"`
-	Path       string       `json:"path"`
-	Digest     string       `json:"digest"`
-	SourceRefs []string     `json:"source_refs"`
+	Owners     []knowl.SourceOwner `json:"-"`
+	ID         knowl.PageID        `json:"id"`
+	Path       string              `json:"path"`
+	Digest     string              `json:"digest"`
+	SourceRefs []string            `json:"source_refs"`
 }
 
 // CanonicalProvenancePage is one bounded deterministic keyset window.

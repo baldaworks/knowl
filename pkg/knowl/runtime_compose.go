@@ -189,7 +189,13 @@ func composeRuntime(ctx context.Context, config Config, slots *executionSlots, a
 		} else if resolveErr != nil {
 			return composedRuntime{}, resolveErr
 		}
-		if err = reconcileConfiguredSourceLifecycles(ctx, runtime.sourceLifecycle, scope.Ref, scope.Sources, time.Now().UTC().Truncate(time.Microsecond)); err != nil {
+		release, acquireErr := maintenance.byScope[scope.Ref].coordinator.Acquire(ctx)
+		if acquireErr != nil {
+			return composedRuntime{}, acquireErr
+		}
+		err = reconcileConfiguredSourceLifecycles(ctx, runtime.sourceLifecycle, scope.Ref, scope.Sources, time.Now().UTC().Truncate(time.Microsecond))
+		release()
+		if err != nil {
 			return composedRuntime{}, fmt.Errorf("prepare scope %q source lifecycles: %w", scope.Name, err)
 		}
 	}

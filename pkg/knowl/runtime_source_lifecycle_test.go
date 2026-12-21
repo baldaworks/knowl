@@ -35,6 +35,10 @@ func (store *recordingSourceLifecycleStore) SourceLifecycleAuthority(context.Con
 	return store.authority, nil
 }
 
+func (*recordingSourceLifecycleStore) SourceProtected(_ context.Context, _ domain.ScopeRef, owner domain.SourceOwner) (bool, error) {
+	return false, nil
+}
+
 func (*recordingSourceLifecycleStore) SourceLifecycle(context.Context, domain.ScopeRef, domain.SourceOwner) (domain.SourceLifecycle, error) {
 	return domain.SourceLifecycle{}, app.ErrSourceLifecycleUnowned
 }

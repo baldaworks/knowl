@@ -199,6 +199,7 @@ func exactCanonicalProvenance(page knowl.PageSnapshot, sources map[string]knowl.
 	if len(page.SourceRefs) > maxRefs {
 		return nil, provenanceFailure(app.CanonicalProvenanceCodeLimit, page.Path, "", app.ErrCanonicalProvenanceLimit)
 	}
+	var owners []knowl.SourceOwner
 	matched := false
 	for _, ref := range page.SourceRefs {
 		if !operatorSourceRefValid(ref) {
@@ -215,13 +216,16 @@ func exactCanonicalProvenance(page knowl.PageSnapshot, sources map[string]knowl.
 		if app.ValidateSourceOwner(owner) != nil {
 			return nil, provenanceFailure(app.CanonicalProvenanceCodeRefUnowned, page.Path, ref, app.ErrSourceLifecycleUnowned)
 		}
+		if !slices.Contains(owners, owner) {
+			owners = append(owners, owner)
+		}
 		matched = matched || owner == target
 	}
 	if !matched {
 		return nil, nil
 	}
 	return &app.CanonicalPageProvenance{
-		ID: page.ID, Path: page.Path, Digest: page.Digest, SourceRefs: slices.Clone(page.SourceRefs),
+		Owners: owners, ID: page.ID, Path: page.Path, Digest: page.Digest, SourceRefs: slices.Clone(page.SourceRefs),
 	}, nil
 }
 
