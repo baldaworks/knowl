@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
@@ -576,4 +577,8 @@ func validRetirementProgress(current knowl.SourceLifecycle, update app.SourceRet
 // SourceProtected checks the exact predecessor in its own scope.
 func (store *Store) SourceProtected(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
 	return supersession.Protected(ctx, store.db, scope, owner)
+}
+
+func (store *Store) SuccessorInventory(ctx context.Context, scope knowl.ScopeRef, old knowl.SourceOwner) (citation.Inventory, error) {
+	return supersession.Read(ctx, store.db, scope, old, scanExecution)
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -22,15 +23,18 @@ const (
 
 // SourceLifecycleHarness binds the shared exact-owner lifecycle contract to one backend.
 type SourceLifecycleHarness struct {
-	Store      app.SourceLifecycleStore
-	Legacy     app.SourceStateStore
-	OpenPeer   func(t *testing.T) app.SourceLifecycleStore
-	IsConflict func(error) bool
-	Scope      knowl.ScopeRef
+	Workspace    citationWorkspace
+	Store        app.SourceLifecycleStore
+	CheckVersion func(context.Context, citation.Version) error
+	Legacy       app.SourceStateStore
+	OpenPeer     func(t *testing.T) app.SourceLifecycleStore
+	IsConflict   func(error) bool
+	Scope        knowl.ScopeRef
 }
 
 // RunSourceLifecycleContract verifies the backend-neutral exact-owner state machine.
 func RunSourceLifecycleContract(t *testing.T, harness SourceLifecycleHarness) {
+	t.Run("citations", func(t *testing.T) { checkCitations(t, harness) })
 	t.Run("handoff", func(t *testing.T) { checkHandoff(t, harness) })
 	t.Run("pending protection", func(t *testing.T) { checkPendingProtection(t, harness) })
 	t.Helper()
@@ -857,6 +861,43 @@ func checkHandoff(t *testing.T, h SourceLifecycleHarness) {
 			if (got.State == knowl.SourceLifecycleSuperseded) != (test == exactCase || configured) || requireLifecycle(t, ctx, h.Store, scope, next).Ready {
 				t.Fatalf("unexpected activation %v", got.State)
 			}
+			reader := h.Store.(citation.Reader)
+			inventory, err := reader.SuccessorInventory(ctx, scope, old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test == exactCase || configured {
+				if inventory.Version.Successor != next || inventory.Version.AcceptedRun != run.ID || len(inventory.Heads) != 1 || inventory.Heads[0] != d.AcceptedSource {
+					t.Fatalf("missing verified head: %+v", inventory)
+				}
+			} else if inventory.Version != (citation.Version{}) || len(inventory.Heads) != 0 {
+				t.Fatal("unverified inventory")
+			}
+			if test == exactCase {
+				if err := h.CheckVersion(ctx, inventory.Version); err != nil {
+					t.Fatal(err)
+				}
+				for _, wrong := range []knowl.SourceOwner{next, {Adapter: knowl.SourceAdapterGit, SourceID: old.SourceID}} {
+					requireBlockedInventory(t, reader, scope, wrong)
+				}
+				requireBlockedInventory(t, reader, "other", old)
+				later := newContractRun(scope, run.SourceID, "inventory-deletion", at.Add(time.Minute))
+				if _, _, err := h.Legacy.BeginSync(ctx, app.BeginSyncRequest{Run: later, Type: knowl.SourceTypeFilesystem}); err != nil {
+					t.Fatal(err)
+				}
+				requireBlockedInventory(t, reader, scope, old)
+				d.Deleted = true
+				d.DeletedAt = later.StartedAt
+				d.LastSeenRunID = later.ID
+				finishContractRun(t, ctx, h.Legacy, later, d, "deleted", later.StartedAt.Add(time.Second))
+				if err := h.CheckVersion(ctx, inventory.Version); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+					t.Fatalf("obsolete inventory: %v", err)
+				}
+				after, err := reader.SuccessorInventory(ctx, scope, old)
+				if err != nil || after.Version.CurrentRun != later.ID || after.Version.AcceptedRun != run.ID || len(after.Heads) != 0 {
+					t.Fatalf("stale heads after deletion: %+v %v", after, err)
+				}
+			}
 			if test == activeOwner {
 				at = at.Add(time.Minute)
 				other := app.DesiredSourceOwner{Owner: knowl.SourceOwner{Adapter: next.Adapter, SourceID: "unrelated"}, ConfigDigest: run.ConfigDigest}
@@ -916,5 +957,13 @@ func checkOrphanAfterHandoff(t *testing.T, h SourceLifecycleHarness, scope knowl
 	}
 	if got, err := store.RecoverSourceLifecycle(ctx, request); err != nil || got.State != knowl.SourceLifecycleRetiring {
 		t.Fatalf("unrelated recovery after handoff: %v %v", got.State, err)
+	}
+}
+
+func requireBlockedInventory(t *testing.T, reader citation.Reader, scope knowl.ScopeRef, owner knowl.SourceOwner) {
+	t.Helper()
+	got, err := reader.SuccessorInventory(t.Context(), scope, owner)
+	if err != nil || got.Version != (citation.Version{}) || len(got.Heads) != 0 {
+		t.Fatalf("unexpected inventory %+v %v", got, err)
 	}
 }

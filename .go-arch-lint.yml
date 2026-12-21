@@ -60,6 +60,8 @@ components:
     in: pkg/knowl/internal/maintenanceauthority
   retirementcommit:
     in: pkg/knowl/internal/retirementcommit
+  citation:
+    in: pkg/knowl/internal/citation
   testsupport:
     in: pkg/knowl/internal/*test
   examples:
@@ -85,6 +87,7 @@ deps:
       - okf
   app:
     mayDependOn:
+      - citation
       - types
       - wiki
       - okf
@@ -104,6 +107,7 @@ deps:
       - retirementcommit
   store:
     mayDependOn:
+      - citation
       - store
       - app
       - types
@@ -191,6 +195,9 @@ deps:
     mayDependOn:
       - types
   retirementcommit:
+    mayDependOn:
+      - types
+  citation:
     mayDependOn:
       - types
   testsupport:
