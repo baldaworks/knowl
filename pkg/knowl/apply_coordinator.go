@@ -90,6 +90,17 @@ func (committer *hostRetirementCommitter) RunRetirementApply(
 	prepare func(context.Context) (bool, error),
 	complete func(context.Context, knowl.ContentCommit) error,
 ) (knowl.ContentCommit, error) {
+	return committer.runApply(ctx, staged, nil, prepare, complete)
+}
+
+func (committer *hostRetirementCommitter) RunTransferApply(ctx context.Context, staged knowl.StagedChange, claim knowl.WorkClaim, prepare func(context.Context) (bool, error), complete func(context.Context, knowl.ContentCommit) error) (knowl.ContentCommit, error) {
+	if staged.Retirement == nil || staged.Retirement.TransferProof == "" || claim.Descriptor.OperationID != knowl.OperationID(staged.OperationID) {
+		return knowl.ContentCommit{}, app.ErrRetirementPlanInvalid
+	}
+	return committer.runApply(ctx, staged, &claim, prepare, complete)
+}
+
+func (committer *hostRetirementCommitter) runApply(ctx context.Context, staged knowl.StagedChange, claim *knowl.WorkClaim, prepare func(context.Context) (bool, error), complete func(context.Context, knowl.ContentCommit) error) (knowl.ContentCommit, error) {
 	if committer == nil || committer.coordinator == nil || committer.lifecycles == nil || committer.workspace == nil || committer.committed == nil || committer.commit == nil {
 		return knowl.ContentCommit{}, app.ErrRetirementLifecycleConflict
 	}
@@ -112,7 +123,22 @@ func (committer *hostRetirementCommitter) RunRetirementApply(
 	if err != nil {
 		return knowl.ContentCommit{}, err
 	}
-	if !committed {
+	if !committed && claim != nil {
+		// Inspect the authenticated stage without opening nested database
+		// connections inside the transfer write transaction.
+		if committer.maintenance == nil {
+			return knowl.ContentCommit{}, app.ErrRetirementLifecycleConflict
+		}
+		inspect := func() error { _, err := committer.maintenance.inspectCurrent(ctx, staged, false); return err }
+		err = app.PublishTransferStage(ctx, committer.lifecycles, committer.workspace, *claim, staged, inspect, func() error {
+			var writeErr error
+			commit, writeErr = committer.commit(ctx, retirementcommit.NewRequest(staged))
+			return writeErr
+		})
+		if err != nil {
+			return knowl.ContentCommit{}, err
+		}
+	} else if !committed {
 		if committer.maintenance != nil {
 			if _, err := committer.maintenance.inspectCurrent(ctx, staged, false); err != nil {
 				return knowl.ContentCommit{}, err

@@ -18,6 +18,7 @@ import (
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
+const incidentPublishMode = "publish"
 const incidentPageID domain.PageID = "concepts/runtime-contribution-catalog"
 const incidentPagePath = "wiki/concepts/runtime-contribution-catalog.md"
 const incidentRevision = "220fccbd15b7f9dfc03aaf66871aed418c5d42d691afd1c16e5ddcdd01cd304c"
@@ -45,9 +46,28 @@ func TestVerifiedHandoffWithThreeFailedDocuments(t *testing.T) {
 	testLegacyIncident(t, "handoff")
 }
 
+type incidentStore interface {
+	Close() error
+	app.SourceStateStore
+	app.SearchIndex
+	app.OperationStore
+	app.SourceLifecycleStore
+	app.RetirementOperationStore
+}
+
 func testLegacyIncident(t *testing.T, mode string) {
+	dbPath := filepath.Join(t.TempDir(), "incident.sqlite")
+	store, err := sqlite.Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	runIncident(t, mode, store, dbPath, func() (incidentStore, error) { return sqlite.Open(t.Context(), dbPath) })
+}
+
+func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, reopen func() (incidentStore, error)) {
 	protect := mode == "protect"
-	handoff := mode == "handoff"
+	handoff := mode == "handoff" || mode == incidentPublishMode
 	ctx := t.Context()
 	content, err := newMaintenanceTestContent(t.TempDir())
 	if err != nil {
@@ -66,18 +86,36 @@ func testLegacyIncident(t *testing.T, mode string) {
 		incidentAccept(t, content, "git", "docs/reference/plugins.md", "current-2", "Current Git plugin fact."),
 		incidentAccept(t, content, "git", "docs/reference/skills.md", "current-3", "Current Git skill fact."),
 	}
+	if mode == incidentPublishMode {
+		docs[1] = incidentAccept(t, content, "git", "docs/architecture/index.md", "changed-version", "Reviewed filesystem fact.")
+		docs[2] = incidentAccept(t, content, "git", "docs/reference/duplicate.md", "duplicate", "Obsolete filesystem fact.")
+	}
 	inline := incidentAccept(t, content, "inline", "application-note", "v1", "Accepted application fact.")
 	refs := []string{oldRef, app.SourceRefKey(docs[0]), app.SourceRefKey(inline)}
+	mixedBody := "Obsolete filesystem fact. " + incidentRetainedFacts
+	if mode == incidentPublishMode {
+		direct := incidentAccept(t, content, "wiki-filesystem", "docs/reference/duplicate.md", incidentRevision, "Obsolete filesystem fact.")
+		refs = append(refs, app.SourceRefKey(direct))
+		mixedBody = "Obsolete filesystem fact. [" + oldRef + "]\n\n" + incidentRetainedFacts
+	}
 	slices.Sort(refs)
-	writeRootCatalogTargets(t, content, "concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md")
+	targets := []string{"concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md"}
+	if mode == incidentPublishMode {
+		targets = append(targets, "concepts/edited.md", "concepts/paused.md")
+	}
+	writeRootCatalogTargets(t, content, targets...)
 	schema, err := content.Schema(ctx, testScope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bootstrap := domain.ValidatedEditPlan{OperationID: "incident-before-lifecycle", Scope: testScope, SchemaDigest: schema.Digest, RequiredSourceRef: oldRef, SourceRefs: refs, Edits: []domain.FileEdit{
-		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, "Obsolete filesystem fact. "+incidentRetainedFacts)},
+		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, mixedBody)},
 		{Path: "wiki/concepts/obsolete-filesystem.md", Content: incidentMarkdown("concepts/obsolete-filesystem", []string{oldRef}, "Obsolete filesystem fact.")},
 	}}
+	for _, target := range targets[2:] {
+		id := domain.PageID(strings.TrimSuffix(target, ".md"))
+		bootstrap.Edits = append(bootstrap.Edits, domain.FileEdit{Path: "wiki/" + target, Content: incidentMarkdown(id, []string{oldRef}, "Obsolete filesystem fact.")})
+	}
 	stage, err := content.Workspace.StagePlan(ctx, bootstrap)
 	if err != nil {
 		t.Fatal(err)
@@ -86,12 +124,6 @@ func testLegacyIncident(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dbPath := filepath.Join(t.TempDir(), "incident.sqlite")
-	store, err := sqlite.Open(ctx, dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
 	initialCommit.Snapshot, err = content.Snapshot(ctx, testScope)
 	if err != nil {
 		t.Fatal(err)
@@ -210,6 +242,10 @@ func testLegacyIncident(t *testing.T, mode string) {
 		}
 		if _, err = coordinator.Advance(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if mode == incidentPublishMode {
+			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
+			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)
 		if err != nil {
@@ -351,7 +387,7 @@ func incidentAccept(t *testing.T, content *hostMaintenanceContent, adapter strin
 func incidentMarkdown(id domain.PageID, refs []string, body string) []byte {
 	return []byte("---\nid: " + string(id) + "\ntitle: Runtime contribution catalog\ntype: concept\ndescription: Runtime contribution knowledge.\ntags:\n  - runtime\nsource_refs:\n  - " + strings.Join(refs, "\n  - ") + "\n---\n# Runtime contribution catalog\n\n" + body + "\n")
 }
-func incidentClaim(t *testing.T, store *sqlite.Store, id domain.OperationID, token string) domain.WorkClaim {
+func incidentClaim(t *testing.T, store incidentStore, id domain.OperationID, token string) domain.WorkClaim {
 	t.Helper()
 	claim, err := store.ClaimOperation(t.Context(), testScope, id, domain.WorkLease{Token: token + string(id), ExpiresAt: time.Now().UTC().Add(time.Minute)})
 	if err != nil {
@@ -381,7 +417,7 @@ func (m *incidentMaintainer) PlanRetirement(_ context.Context, input domain.Reti
 	}
 	return domain.RetirementModelPlan{SchemaDigest: input.Schema.Digest, SourceRefs: refs, Pages: []domain.FileEdit{{Path: input.Page.Path, ExpectedDigest: input.Page.Digest, Content: incidentMarkdown(input.Page.ID, refs, strings.Join(facts, " "))}}}, nil
 }
-func incidentFinalizeDocuments(t *testing.T, store *sqlite.Store, docs []domain.AcceptedSource, reservations []app.MaintenanceReservation, at time.Time) {
+func incidentFinalizeDocuments(t *testing.T, store incidentStore, docs []domain.AcceptedSource, reservations []app.MaintenanceReservation, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	run := domain.SyncRun{ID: "incident-current-git-sync", Scope: testScope, SourceID: incidentSourceID, ConfigDigest: strings.Repeat("a", 64), Status: domain.SyncStatusScanning, StartedAt: at, UpdatedAt: at}

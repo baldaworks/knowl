@@ -730,10 +730,15 @@ func (scheduler *operationScheduler) renew(ctx context.Context, stop <-chan stru
 		case <-stop:
 			return currentToken
 		case <-ticks:
-			token, err := scheduler.options.newToken()
-			if err != nil {
-				cancelExecution()
-				return ""
+			// A transfer validates the original claim in the writer transaction.
+			token := currentToken
+			if !isTransferClaim(claim) {
+				var err error
+				token, err = scheduler.options.newToken()
+				if err != nil {
+					cancelExecution()
+					return ""
+				}
 			}
 			now := scheduler.options.now().UTC()
 			next := domain.WorkLease{Token: token, ExpiresAt: now.Add(scheduler.options.workLeaseDuration)}
@@ -744,6 +749,10 @@ func (scheduler *operationScheduler) renew(ctx context.Context, stop <-chan stru
 			currentToken = next.Token
 		}
 	}
+}
+
+func isTransferClaim(claim domain.WorkClaim) bool {
+	return claim.Descriptor.RetirementPage != nil && claim.Descriptor.RetirementPage.Transfer != nil
 }
 
 func (scheduler *operationScheduler) handleTransientFailure(
@@ -760,9 +769,12 @@ func (scheduler *operationScheduler) handleTransientFailure(
 	failure := domain.Failure{
 		Class: failureInfo.Class, Reason: failureInfo.Reason, OperationID: string(claim.Operation.ID),
 	}
+	// Never abandon a possibly committed transfer or spend the retry budget
+	// while a withdrawn source has no authority.
+	recoverTransfer := isTransferClaim(claim) && (result.Operation.Status == domain.StatusApplying || errors.Is(runErr, app.ErrSourceLifecycleConflict))
 	result.Operation = claim.Operation
 	result.Operation.Failure = &failure
-	if claim.Operation.RetryAttempt >= scheduler.options.retryAttempts {
+	if !recoverTransfer && claim.Operation.RetryAttempt >= scheduler.options.retryAttempts {
 		if err := scheduler.operations.FailClaim(ctx, claimScopeRef(claim), claim.Operation.ID, leaseToken, failure); err != nil {
 			return time.Time{}, err
 		}

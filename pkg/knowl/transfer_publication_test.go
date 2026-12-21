@@ -1,0 +1,279 @@
+package knowl
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/retirementcommit"
+	domain "github.com/baldaworks/knowl/pkg/knowl/types"
+)
+
+func TestTransferPublicationRecovery(t *testing.T) { testLegacyIncident(t, incidentPublishMode) }
+
+type reviewIncident struct {
+	*incidentMaintainer
+	calls int
+	want  domain.AcceptedSource
+}
+
+func (m *reviewIncident) ReviewTransfer(_ context.Context, in app.TransferReview) (string, error) {
+	m.calls++
+	if in.Evidence.Source != m.want || in.Evidence.Text != "Reviewed filesystem fact." {
+		return "", errors.New("unexpected revision")
+	}
+	if in.Path == incidentPagePath {
+		if m.calls == 1 {
+			return "", context.DeadlineExceeded
+		}
+		return "Unsupported [citation]", nil
+	}
+	return "# Runtime contribution catalog\n\nReviewed filesystem fact.\n", nil
+}
+
+type interruptedIndex struct {
+	app.SearchIndex
+	calls int
+}
+
+func (i *interruptedIndex) Project(ctx context.Context, c domain.ContentCommit) error {
+	i.calls++
+	if i.calls == 1 {
+		return app.ErrProjection
+	}
+	if err := i.SearchIndex.Project(ctx, c); err != nil {
+		return err
+	}
+	if i.calls == 2 {
+		return app.ErrProjection
+	}
+	return nil
+}
+func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
+	t.Helper()
+	ctx := t.Context()
+	ids, err := store.ResumeReady(ctx, testScope, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pageID = "concepts/obsolete-filesystem"
+	var id, mixed, edited, paused domain.OperationID
+	for _, op := range ids {
+		d, e := store.Execution(ctx, testScope, op)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil {
+			switch d.RetirementPage.PageID {
+			case "concepts/edited":
+				edited = op
+			case "concepts/paused":
+				paused = op
+			}
+		}
+		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil && d.RetirementPage.PageID == incidentPageID {
+			mixed = op
+		}
+		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil && d.RetirementPage.PageID == pageID {
+			id = op
+		}
+	}
+	if id == "" {
+		t.Fatalf("no transfer for %v", old)
+	}
+	index := &interruptedIndex{SearchIndex: store}
+	reviewer := &reviewIncident{incidentMaintainer: &incidentMaintainer{content: content}, want: want}
+	// A failed review alongside an exact match must leave the complete
+	// preimage intact without stopping the single-source page below.
+	blocked, err := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readMixed := func() string {
+		docs, e := content.ReadPages(ctx, testScope, []domain.PageID{incidentPageID}, app.DefaultReadLimits())
+		if e != nil || len(docs) != 1 {
+			t.Fatal(e)
+		}
+		return docs[0].Content
+	}
+	before := readMixed()
+	mixedClaim := incidentClaim(t, store, mixed, "mixed")
+	for i, wantErr := range []error{app.ErrRetirementMaintainerFailed, app.ErrRetirementPlanInvalid} {
+		if _, err := blocked.RunToTerminal(ctx, mixedClaim); !errors.Is(err, wantErr) || readMixed() != before || reviewer.calls != i+1 {
+			t.Fatalf("mixed review %d: %v calls=%d", i, err, reviewer.calls)
+		}
+	}
+	staged := func(id domain.OperationID) domain.WorkClaim {
+		t.Helper()
+		claim := incidentClaim(t, store, id, "staged")
+		write := committer.commit
+		defer func() { committer.commit = write }()
+		committer.commit = func(context.Context, retirementcommit.Request) (domain.ContentCommit, error) {
+			return domain.ContentCommit{}, app.ErrWorkLeaseConflict
+		}
+		if result, err := blocked.RunToTerminal(ctx, claim); !errors.Is(err, app.ErrWorkLeaseConflict) || result.Operation.Status != domain.StatusApplying {
+			t.Fatal(result.Operation.Status, err)
+		}
+		return claim
+	}
+	changedClaim := staged(edited)
+	path := filepath.Join(content.Root(), "wiki/concepts/edited.md")
+	previous, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := string(previous) + "\nConcurrent edit.\n"
+	if err := os.WriteFile(path, []byte(newer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	superseded := func(claim domain.WorkClaim) {
+		t.Helper()
+		result, err := blocked.RunToTerminal(ctx, claim)
+		if err != nil || result.Operation.Status != domain.StatusCommitted || result.Commit != nil {
+			t.Fatalf("stale result %v %v", result.Operation.Status, err)
+		}
+	}
+	superseded(changedClaim)
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != newer {
+		t.Fatal("stale write", err)
+	}
+	setDesired := func(next []app.DesiredSourceOwner) {
+		t.Helper()
+		authority, err := store.SourceLifecycleAuthority(ctx, testScope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReconcileSourceLifecycles(ctx, app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: next, AuthorityGeneration: app.SourceLifecycleGeneration(next), ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: authority.UpdatedAt.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withdrawn := slices.Clone(desired)
+	withdrawn[0].Supersedes = nil
+	pauseClaim := staged(paused)
+	reviewer.calls = 0
+	var digest string
+	writes := 0
+	root := content.Root()
+	var expires time.Time
+	for i := range 4 {
+		if i > 0 {
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = reopen()
+			if err != nil {
+				t.Fatal(err)
+			}
+			opened := store
+			t.Cleanup(func() { _ = opened.Close() })
+			content, err = newMaintenanceTestContent(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fence = newHostApplyCoordinator()
+			if err := bindMaintenanceTest(content, store, fence); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := content.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			committer, err = newHostRetirementCommitter(fence, store, content.Workspace, content)
+			if err != nil {
+				t.Fatal(err)
+			}
+			index.SearchIndex = store
+			reviewer.content = content
+			time.Sleep(time.Until(expires) + 10*time.Millisecond)
+		}
+		write := committer.commit
+		committer.commit = func(ctx context.Context, request retirementcommit.Request) (domain.ContentCommit, error) {
+			writes++
+			if writes == 1 {
+				return domain.ContentCommit{}, app.ErrWorkLeaseConflict
+			}
+			return write(ctx, request)
+		}
+		pages, e := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
+		if e != nil {
+			t.Fatal(e)
+		}
+		blocked = pages
+		claim := incidentClaim(t, store, id, fmt.Sprintf("transfer-%d", i))
+		result, runErr := pages.RunToTerminal(ctx, claim)
+		if i < 3 {
+			wantErr := app.ErrProjection
+			if i == 0 {
+				wantErr = app.ErrWorkLeaseConflict
+			}
+			if !errors.Is(runErr, wantErr) || result.Operation.Status == domain.StatusCommitted {
+				t.Fatalf("premature completion %v %v", result.Operation.Status, runErr)
+			}
+			if i == 1 {
+				setDesired(withdrawn)
+			}
+			expires = time.Now().Add(200 * time.Millisecond)
+			if err := store.RenewClaim(ctx, testScope, id, claim.Lease.Token, domain.WorkLease{Token: claim.Lease.Token, ExpiresAt: expires}); err != nil {
+				t.Fatal(err)
+			}
+		} else if runErr != nil || result.Operation.Status != domain.StatusCommitted {
+			t.Fatal(runErr, result.Operation.Status)
+		}
+		if i == 0 {
+			continue
+		}
+		current, e := content.ReadPages(ctx, testScope, []domain.PageID{pageID}, app.DefaultReadLimits())
+		if e != nil || len(current) != 1 || !slices.Equal(current[0].SourceRefs, []string{app.SourceRefKey(want)}) || reviewer.calls != 1 || i > 1 && current[0].Digest != digest {
+			t.Fatalf("recovery %v %v calls=%d", current, e, reviewer.calls)
+		}
+		digest = current[0].Digest
+	}
+
+	if _, err := blocked.RunToTerminal(ctx, pauseClaim); !errors.Is(err, app.ErrSourceLifecycleConflict) {
+		t.Fatalf("withdrawn stage: %v", err)
+	}
+	setDesired(desired)
+	superseded(pauseClaim)
+	if writes != 2 || index.calls != 3 {
+		t.Fatal(writes, index.calls)
+	}
+	found, err := store.Search(ctx, testScope, "Reviewed", app.DefaultReadLimits(), nil)
+	if err != nil || !slices.ContainsFunc(found, func(p domain.PageReference) bool {
+		return p.ID == pageID && slices.Equal(p.SourceRefs, []string{app.SourceRefKey(want)})
+	}) {
+		t.Fatal(found, err)
+	}
+}
+
+func TestTransferKeepsClaimAcrossRenewal(t *testing.T) {
+	claim := schedulerClaim("transfer-claim")
+	claim.Descriptor.RetirementPage = &domain.RetirementPageExecutionDescriptor{Transfer: &domain.TransferPage{}}
+	claim.Lease.Token = "stable"
+	ticks := make(chan time.Time, 1)
+	ticks <- time.Now()
+	store := &schedulerStore{renewCalls: make(chan struct{}, 1)}
+	s := newTestScheduler(t, store, runnerFunc(func(context.Context, domain.WorkClaim) (app.IngestResult, error) { return app.IngestResult{}, nil }), schedulerOptions{renewTicks: ticks})
+	stop := make(chan struct{})
+	token := make(chan string, 1)
+	go func() { token <- s.renew(t.Context(), stop, func() {}, claim) }()
+	select {
+	case <-store.renewCalls:
+	case <-time.After(time.Second):
+		t.Fatal("renewal failed")
+	}
+	close(stop)
+	if got := <-token; got != claim.Lease.Token {
+		t.Fatal("transfer lost ownership during renewal")
+	}
+	claim.Operation.RetryAttempt = s.options.retryAttempts
+	result := app.IngestResult{Operation: domain.Operation{Status: domain.StatusApplying}}
+	retry, err := s.handleTransientFailure(t.Context(), claim, claim.Lease.Token, &result, &app.RetirementOperationError{Stage: "projection", Code: app.RetirementProjectionFailedCode, Cause: app.ErrProjection})
+	if err != nil || retry.IsZero() {
+		t.Fatal("recovery exhausted", err)
+	}
+}

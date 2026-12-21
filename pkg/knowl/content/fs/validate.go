@@ -281,12 +281,12 @@ func validateRetirementPageEdit(edit prospectiveEdit, pageID knowl.PageID, exist
 			if app.ValidateAcceptedProvenanceDescriptor(source) != nil {
 				return nil, contentInvalidError(edit.Target, "citation.unknown_source")
 			}
-			if owner, configured := acceptedSourceOwner(source); configured && retirementOwns(retirement, owner) {
+			if owner, configured := acceptedSourceOwner(source); configured && retirementOwns(retirement, owner) && (retirement.TransferProof == "" || !slices.Contains(previous.SourceRefs, ref)) {
 				return nil, contentDependencyInvalidError(edit.Target, app.CitationSourceRetiringCode, string(owner.Adapter)+":"+string(owner.SourceID))
 			}
 		}
 	case knowl.SourceMutationDelete:
-		if edit.Content != "" {
+		if retirement.TransferProof != "" || edit.Content != "" {
 			return nil, contentInvalidError(edit.Target, "retirement.plan_invalid")
 		}
 	default:

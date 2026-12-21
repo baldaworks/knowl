@@ -180,9 +180,6 @@ func (service *RetirementPageService) RunToTerminal(ctx context.Context, claim k
 		ValidateGenericExecutionDescriptor(descriptor.Schema.Scope, descriptor) != nil {
 		return IngestResult{}, ErrExecutionDescriptorUnavailable
 	}
-	if descriptor.RetirementPage.Transfer != nil {
-		return IngestResult{}, ErrExecutionDescriptorUnavailable
-	}
 	scope, id := descriptor.Schema.Scope, descriptor.OperationID
 	operation, err := service.operations.Operation(ctx, scope, id)
 	if err != nil {
@@ -202,27 +199,35 @@ func (service *RetirementPageService) RunToTerminal(ctx context.Context, claim k
 				return result, err
 			}
 		}
-		return service.apply(ctx, result, descriptor, staged)
+		return service.apply(ctx, result, claim, staged)
 	case !errors.Is(loadErr, ErrStageNotFound):
 		return service.fail(ctx, result, "staging", descriptor, nil, loadErr)
-	case operation.Status == knowl.StatusApplying && operation.Plan != nil && operation.Plan.FileCount != nil && *operation.Plan.FileCount == 0:
+	case descriptor.RetirementPage.Transfer == nil && operation.Status == knowl.StatusApplying && operation.Plan != nil && operation.Plan.FileCount != nil && *operation.Plan.FileCount == 0:
 		return service.commitNoOp(ctx, result, descriptor)
 	}
 
-	request, noOp, diagnostics, err := service.prepareRequest(ctx, descriptor)
-	if err != nil {
-		return service.fail(ctx, result, "planning", descriptor, diagnostics, err)
-	}
-	if noOp {
-		return service.commitNoOp(ctx, result, descriptor)
-	}
-	planned, err := service.planner.PlanRetirement(ctx, request)
-	if err != nil {
-		return service.fail(ctx, result, "planning", descriptor, planned.Diagnostics, err)
-	}
-	validated, err := service.planner.BuildRetirementEditPlan(ctx, string(id), request, planned)
-	if err != nil {
-		return service.fail(ctx, result, "planning", descriptor, retirementErrorDiagnostics(err), err)
+	var validated knowl.ValidatedEditPlan
+	if descriptor.RetirementPage.Transfer != nil {
+		validated, err = service.transferPlan(ctx, claim)
+		if err != nil {
+			return service.transferFailure(ctx, result, descriptor, err)
+		}
+	} else {
+		request, noOp, diagnostics, err := service.prepareRequest(ctx, descriptor)
+		if err != nil {
+			return service.fail(ctx, result, "planning", descriptor, diagnostics, err)
+		}
+		if noOp {
+			return service.commitNoOp(ctx, result, descriptor)
+		}
+		planned, err := service.planner.PlanRetirement(ctx, request)
+		if err != nil {
+			return service.fail(ctx, result, "planning", descriptor, planned.Diagnostics, err)
+		}
+		validated, err = service.planner.BuildRetirementEditPlan(ctx, string(id), request, planned)
+		if err != nil {
+			return service.fail(ctx, result, "planning", descriptor, retirementErrorDiagnostics(err), err)
+		}
 	}
 	staged, err = service.content.StagePlan(ctx, validated)
 	if err != nil {
@@ -232,7 +237,7 @@ func (service *RetirementPageService) RunToTerminal(ctx context.Context, claim k
 	if err := service.savePlan(ctx, id, staged); err != nil {
 		return result, err
 	}
-	return service.apply(ctx, result, descriptor, staged)
+	return service.apply(ctx, result, claim, staged)
 }
 
 func (service *RetirementPageService) prepareRequest(ctx context.Context, descriptor knowl.ExecutionDescriptor) (RetirementPlanningRequest, bool, []knowl.MaintenanceDiagnostic, error) {
@@ -345,15 +350,44 @@ func (service *RetirementPageService) commitNoOp(ctx context.Context, result Ing
 	return result, err
 }
 
-func (service *RetirementPageService) apply(ctx context.Context, result IngestResult, descriptor knowl.ExecutionDescriptor, staged knowl.StagedChange) (IngestResult, error) {
+func (service *RetirementPageService) transferFailure(ctx context.Context, result IngestResult, descriptor knowl.ExecutionDescriptor, cause error) (IngestResult, error) {
+	if errors.Is(cause, ErrRetirementPageStale) {
+		current, err := service.operations.Operation(ctx, descriptor.Schema.Scope, descriptor.OperationID)
+		if err != nil {
+			return result, err
+		}
+		if current.Status == knowl.StatusCommitted {
+			result.Operation = current
+			return result, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	return service.fail(ctx, result, "planning", descriptor, nil, cause)
+}
+
+func (service *RetirementPageService) apply(ctx context.Context, result IngestResult, claim knowl.WorkClaim, staged knowl.StagedChange) (IngestResult, error) {
+	descriptor := claim.Descriptor
+	ops := service.operations
+	if descriptor.RetirementPage.Transfer != nil {
+		ops = transferOutcomes{service.operations, claim}
+	}
 	scope, id := descriptor.Schema.Scope, descriptor.OperationID
 	tail, err := runApplyTail(ctx, applyTailRequest{
-		operations: service.operations, scope: scope, id: id, leaseDuration: service.leaseDuration, reuseApplying: true,
+		operations: ops, scope: scope, id: id, leaseDuration: service.leaseDuration, reuseApplying: true,
 		session: func(
 			ctx context.Context,
 			prepare func(context.Context) (bool, error),
 			complete func(context.Context, knowl.ContentCommit) error,
 		) (knowl.ContentCommit, error) {
+			if descriptor.RetirementPage.Transfer != nil {
+				publisher, ok := service.committer.(transferCommitter)
+				if !ok {
+					return knowl.ContentCommit{}, ErrExecutionDescriptorUnavailable
+				}
+				return publisher.RunTransferApply(ctx, staged, claim, prepare, complete)
+			}
 			return service.committer.RunRetirementApply(ctx, staged, prepare, complete)
 		},
 		snapshot: service.content.Snapshot,
@@ -367,6 +401,9 @@ func (service *RetirementPageService) apply(ctx context.Context, result IngestRe
 	}
 	switch tail.stage {
 	case applyTailCommit:
+		if descriptor.RetirementPage.Transfer != nil && errors.Is(err, ErrRetirementPageStale) {
+			return service.transferFailure(ctx, result, descriptor, err)
+		}
 		return service.fail(ctx, result, "commit", descriptor, staged.Diagnostics, err)
 	case applyTailProjection:
 		return service.fail(ctx, result, "projection", descriptor, staged.Diagnostics, fmt.Errorf("%w: %w", ErrProjection, err))
@@ -456,6 +493,8 @@ func retirementFailureCode(stage string, cause error) string {
 		{ErrRetirementPageStale, RetirementPageStaleCode},
 		{ErrRetirementCatalogClosureLimit, RetirementCatalogClosureLimitCode},
 		{ErrRetirementMaintainerUnavailable, RetirementMaintainerUnavailableCode},
+		{ErrRetirementMaintainerFailed, RetirementMaintainerFailedCode},
+		{ErrSourceLifecycleConflict, RetirementLifecycleConflictCode},
 		{ErrRetirementEvidenceLimit, RetirementEvidenceLimitCode},
 		{ErrRetirementEvidenceUnavailable, RetirementEvidenceUnavailableCode},
 		{ErrProjection, RetirementProjectionFailedCode},

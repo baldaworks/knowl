@@ -661,8 +661,21 @@ and historical evidence remain available.
 
 Discovery runs in bounded windows. A page shared by several predecessors
 gets one reservation per page revision and verified set of owners. An expired
-claim can be reclaimed. Reserved pages wait for transfer publication and
-cannot enter ordinary retirement. A predecessor moves from `superseded` to
+claim can be reclaimed. The worker transfers all eligible citations on a page in one edit.
+Matching IDs with unchanged bytes and unique renames preserve the page body.
+A changed document with the same ID takes priority over copies of its old
+content. The configured maintainer reassesses the affected text against the
+new revision. For mixed pages the worker requires a uniquely attributed plain
+text line ending in a space and the original citation in brackets (`[ref]`).
+If attribution is unclear or review fails, the whole page stays unchanged.
+Missing or ambiguous matches retain their references. Transfer work never
+deletes a page.
+
+Each publication checks current source authority, page revision and lease.
+After an interruption the worker resumes the staged edit or replays indexing
+from the committed revision. Completion requires successful indexing. Stop
+new claims and drain committed recovery before downgrading.
+ A predecessor moves from `superseded` to
 `retiring` and then to `deleted` only after a separate full scan at each
 step finds no references and outstanding publishers have drained. A completed
 binding remains terminal if the declaration changes.

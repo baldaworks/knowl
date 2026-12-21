@@ -262,6 +262,17 @@ func (store *Store) MarkApplying(ctx context.Context, id knowl.OperationID, leas
 
 // CommitOutcome marks a canonical content commit as complete.
 func (store *Store) CommitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit) error {
+	return store.commitOutcome(ctx, id, commit, "")
+}
+
+func (store *Store) CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit) error {
+	if claim.Lease.Token == "" || claim.Descriptor.RetirementPage == nil || claim.Descriptor.RetirementPage.Transfer == nil || claim.Operation.ID != claim.Descriptor.OperationID {
+		return app.ErrWorkLeaseConflict
+	}
+	return store.commitOutcome(ctx, claim.Operation.ID, commit, claim.Lease.Token)
+}
+
+func (store *Store) commitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit, token string) error {
 	if strings.TrimSpace(commit.Generation) == "" {
 		return fmt.Errorf("commit generation is required: %w", ErrConflict)
 	}
@@ -273,6 +284,15 @@ func (store *Store) CommitOutcome(ctx context.Context, id knowl.OperationID, com
 		return fmt.Errorf("maintenance diagnostics are invalid: %w", ErrConflict)
 	}
 	return store.transition(ctx, id, func(tx *sql.Tx, current operationRow) error {
+		if token != "" {
+			result, err := tx.ExecContext(ctx, `UPDATE knowl_operations SET work_lease_token=work_lease_token WHERE operation_id=$1 AND work_lease_token=$2 AND julianday(work_lease_expires_at)>julianday('now')`, id, token)
+			if err != nil {
+				return err
+			}
+			if n, _ := result.RowsAffected(); n != 1 {
+				return app.ErrWorkLeaseConflict
+			}
+		}
 		if current.maintenanceDiagnostics != diagnostics && (current.maintenanceDiagnostics != "" || diagnostics != "[]") {
 			return fmt.Errorf("maintenance diagnostics differ: %w", ErrConflict)
 		}

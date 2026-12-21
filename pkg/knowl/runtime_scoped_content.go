@@ -172,3 +172,10 @@ func (committer *scopedRetirementCommitter) RunRetirementApply(ctx context.Conte
 	}
 	return selected.RunRetirementApply(ctx, staged, prepare, complete)
 }
+
+func (committer *scopedRetirementCommitter) RunTransferApply(ctx context.Context, staged domain.StagedChange, claim domain.WorkClaim, prepare func(context.Context) (bool, error), complete func(context.Context, domain.ContentCommit) error) (domain.ContentCommit, error) {
+	if committer == nil || committer.byScope[staged.Scope] == nil {
+		return domain.ContentCommit{}, app.ErrRetirementLifecycleConflict
+	}
+	return committer.byScope[staged.Scope].RunTransferApply(ctx, staged, claim, prepare, complete)
+}

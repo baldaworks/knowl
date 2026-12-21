@@ -221,3 +221,27 @@ func planEventText(event *session.Event) string {
 	}
 	return strings.TrimSpace(text.String())
 }
+
+// ReviewTransfer accepts only the replacement text for the requested span.
+func (maintainer *RuntimeMaintainer) ReviewTransfer(ctx context.Context, in app.TransferReview) (string, error) {
+	envelope, err := json.Marshal(map[string]any{"operation": "source_transfer", "required_schema_digest": in.SchemaDigest, "input": in})
+	if err != nil || sourceWrappedBytes(len(envelope)) > min(in.MaxBytes, maintainer.maxInput) {
+		return "", permanentProviderFailure(reasonProviderInputLimit)
+	}
+	var result string
+	err = maintainer.runStructuredPlan(ctx, envelope, "transfer", func(candidate string) error {
+		var wire struct {
+			Digest string                     `json:"schema_digest"`
+			Edits  []maintainerFileEditOutput `json:"edits"`
+			Refs   []string                   `json:"source_refs"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(candidate))
+		decoder.DisallowUnknownFields()
+		if !json.Valid([]byte(candidate)) || decoder.Decode(&wire) != nil || wire.Digest != in.SchemaDigest || len(wire.Edits) != 1 || wire.Edits[0].Path != in.Path || wire.Edits[0].ExpectedDigest != in.Digest || len(wire.Refs) != 1 || wire.Refs[0] != in.Evidence.SourceRef {
+			return app.ErrRetirementPlanInvalid
+		}
+		result = wire.Edits[0].Content
+		return nil
+	})
+	return result, err
+}
