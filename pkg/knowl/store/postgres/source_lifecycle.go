@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -85,7 +86,11 @@ VALUES (?, '', 0, ?) ON CONFLICT(scope) DO NOTHING`, normalized.Scope, formatTim
 	for _, item := range normalized.Desired {
 		desired[item.Owner] = item
 	}
-	if authority.Generation == normalized.AuthorityGeneration {
+	changed, err := supersession.Reconcile(ctx, tx, normalized, authority.Epoch)
+	if err != nil {
+		return err
+	}
+	if !changed && authority.Generation == normalized.AuthorityGeneration {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("commit repeated source lifecycle reconcile: %w", err)
 		}
@@ -395,6 +400,9 @@ func (store *Store) UpdateSourceRetirement(ctx context.Context, update app.Sourc
 	if err != nil {
 		return knowl.SourceLifecycle{}, err
 	}
+	if err := supersession.Guard(ctx, tx, update.Scope, update.Owner); err != nil {
+		return knowl.SourceLifecycle{}, err
+	}
 	if current.State != knowl.SourceLifecycleRetiring || current.AuthorityGeneration != update.AuthorityGeneration ||
 		current.AuthorityEpoch != update.AuthorityEpoch || current.RetirementGeneration != update.RetirementGeneration ||
 		current.RetirementEpoch != update.RetirementEpoch || current.ScanCursor != update.ExpectedCursor ||
@@ -449,6 +457,9 @@ func (store *Store) FinalizeSourceRetirement(ctx context.Context, finalization a
 		return knowl.SourceLifecycle{}, app.ErrSourceLifecycleUnowned
 	}
 	if err != nil {
+		return knowl.SourceLifecycle{}, err
+	}
+	if err := supersession.Guard(ctx, tx, finalization.Scope, finalization.Owner); err != nil {
 		return knowl.SourceLifecycle{}, err
 	}
 	if current.State == knowl.SourceLifecycleDeleted && current.AuthorityGeneration == finalization.AuthorityGeneration &&
@@ -547,4 +558,9 @@ func validRetirementProgress(current knowl.SourceLifecycle, update app.SourceRet
 		return update.Cursor >= update.ExpectedCursor
 	}
 	return update.Cursor > update.ExpectedCursor
+}
+
+// SourceProtected checks the exact predecessor in its own scope.
+func (store *Store) SourceProtected(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner) (bool, error) {
+	return supersession.Protected(ctx, store.db, scope, owner)
 }
