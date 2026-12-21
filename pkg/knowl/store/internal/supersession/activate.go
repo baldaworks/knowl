@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/readywork"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
@@ -80,33 +81,9 @@ func Finalize(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, id knowl.Sy
 // Accept consumes a pending binding only under the authority lock. The caller
 // must persist the matching superseded lifecycle in this same transaction.
 func Accept(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.SourceOwner, want knowl.SyncRunID, scan readywork.Scan) (bool, error) {
-	var next knowl.SourceOwner
-	var id knowl.SyncRunID
-	var expected int64
-	var sourceType knowl.SourceType
-	err := tx.QueryRowContext(ctx, `SELECT l.adapter,l.source_id,r.run_id,r.added+r.updated+r.unchanged,s.source_type
- FROM knowl_source_supersession b JOIN knowl_source_lifecycle l ON l.scope=b.scope AND l.adapter=b.successor_adapter AND l.source_id=b.successor_id
- JOIN knowl_sources s ON s.scope=l.scope AND s.source_id=l.source_id AND s.config_digest=l.config_digest
- JOIN knowl_sync_runs r ON r.scope=s.scope AND r.source_id=s.source_id AND r.run_id=s.last_success_run_id AND r.run_id=s.last_attempt_run_id
- WHERE b.scope=$1 AND b.predecessor_adapter=$2 AND b.predecessor_id=$3 AND b.phase='pending'
- AND l.state='active' AND l.authority_epoch=r.handoff_epoch AND b.generation<=r.handoff_epoch
- AND r.status='succeeded' AND r.complete_scan AND r.failed=0 AND r.failure_class='' AND r.config_digest=l.config_digest
- AND r.checkpoint=s.checkpoint AND r.checkpoint<>'' AND length(r.candidate_digest)=64 AND r.content_generation<>''`, scope, old.Adapter, old.SourceID).Scan(&next.Adapter, &next.SourceID, &id, &expected, &sourceType)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	owner, ownerErr := app.SourceOwnerFromType(sourceType, next.SourceID)
-	if ownerErr != nil || owner != next {
-		return false, nil
-	}
-	if want != "" && id != want {
-		return false, nil
-	}
-	ok, err := exactInventory(ctx, tx, scope, next, id, expected, scan)
-	if err != nil || !ok {
+	inventory, err := verified(ctx, tx, scope, old, true, scan)
+	id := inventory.Version.CurrentRun
+	if err != nil || id == "" || (want != "" && id != want) {
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE knowl_source_supersession SET phase='superseded',accepted_run_id=$1 WHERE scope=$2 AND predecessor_adapter=$3 AND predecessor_id=$4 AND phase='pending'`, id, scope, old.Adapter, old.SourceID)
@@ -119,9 +96,79 @@ func Accept(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.Sou
 	return true, nil
 }
 
+// Read releases the consistent snapshot before any content is opened.
+func Read(ctx context.Context, db *sql.DB, scope knowl.ScopeRef, old knowl.SourceOwner, scan readywork.Scan) (citation.Inventory, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return citation.Inventory{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	return verified(ctx, tx, scope, old, false, scan)
+}
+
+// CheckVersion must run under the consumer's authority and source write locks.
+// An invalid or outdated proof requires discarding the entire batch.
+func CheckVersion(ctx context.Context, tx *sql.Tx, want citation.Version, scan readywork.Scan) error {
+	got, err := verified(ctx, tx, want.Scope, want.Predecessor, false, scan)
+	if err != nil {
+		return err
+	}
+	if want.CurrentRun == "" || got.Version != want {
+		return app.ErrSourceLifecycleConflict
+	}
+	return nil
+}
+
+func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.SourceOwner, activating bool, scan readywork.Scan) (citation.Inventory, error) {
+	var expected int64
+	var sourceType knowl.SourceType
+	v := citation.Version{Scope: scope, Predecessor: old}
+	const current = `SELECT l.adapter,l.source_id,r.run_id,r.added+r.updated+r.unchanged,s.source_type,
+ b.generation,COALESCE(b.accepted_run_id,''),l.authority_epoch,l.authority_generation,l.config_digest,r.content_generation,r.candidate_digest,r.checkpoint
+ FROM knowl_source_supersession b JOIN knowl_source_lifecycle l ON l.scope=b.scope AND l.adapter=b.successor_adapter AND l.source_id=b.successor_id
+ JOIN knowl_sources s ON s.scope=l.scope AND s.source_id=l.source_id AND s.config_digest=l.config_digest
+ JOIN knowl_sync_runs r ON r.scope=s.scope AND r.source_id=s.source_id AND r.run_id=s.last_success_run_id AND r.run_id=s.last_attempt_run_id
+ WHERE b.scope=$1 AND b.predecessor_adapter=$2 AND b.predecessor_id=$3
+ AND l.state='active'
+ AND r.status='succeeded' AND r.complete_scan AND r.failed=0 AND r.failure_class='' AND r.config_digest=l.config_digest
+ AND r.checkpoint=s.checkpoint AND r.checkpoint<>'' AND length(r.candidate_digest)=64 AND r.content_generation<>''`
+	const pending = ` AND b.phase='pending' AND l.authority_epoch=r.handoff_epoch AND b.generation<=r.handoff_epoch`
+	const active = ` AND b.phase='superseded' AND b.accepted_run_id<>'' AND b.generation<=l.authority_epoch
+ AND EXISTS (SELECT 1 FROM knowl_sync_runs accepted WHERE accepted.scope=b.scope AND accepted.source_id=b.successor_id AND accepted.run_id=b.accepted_run_id
+ AND accepted.handoff_epoch>=b.generation AND accepted.handoff_epoch<=l.authority_epoch AND accepted.status='succeeded' AND accepted.complete_scan)
+ AND EXISTS (SELECT 1 FROM knowl_source_lifecycle p JOIN knowl_source_lifecycle_authority a ON a.scope=p.scope
+ WHERE p.scope=b.scope AND p.adapter=b.predecessor_adapter AND p.source_id=b.predecessor_id AND p.state='superseded'
+ AND a.epoch=l.authority_epoch AND a.generation=l.authority_generation AND p.authority_epoch=a.epoch AND p.authority_generation=a.generation)`
+	query := current + active
+	if activating {
+		query = current + pending
+	}
+	err := tx.QueryRowContext(ctx, query, scope, old.Adapter, old.SourceID).Scan(&v.Successor.Adapter, &v.Successor.SourceID, &v.CurrentRun, &expected, &sourceType, &v.BindingGeneration, &v.AcceptedRun, &v.AuthorityEpoch, &v.AuthorityGeneration, &v.ConfigDigest, &v.ContentGeneration, &v.CandidateDigest, &v.Checkpoint)
+	if errors.Is(err, sql.ErrNoRows) {
+		return citation.Inventory{}, nil
+	}
+	if err != nil {
+		return citation.Inventory{}, err
+	}
+	owner, err := app.SourceOwnerFromType(sourceType, v.Successor.SourceID)
+	if err != nil || owner != v.Successor {
+		return citation.Inventory{}, nil
+	}
+	result := citation.Inventory{Version: v}
+	var heads *[]knowl.AcceptedSource
+	if !activating {
+		heads = &result.Heads
+	}
+	ok, err := exactInventory(ctx, tx, scope, owner, v.CurrentRun, expected, scan, heads)
+	if err != nil || !ok {
+		return citation.Inventory{}, err
+	}
+	return result, nil
+}
+
 // Operation status and the current policy deliberately do not participate.
 // The generation bound to this document identifies its durable reservation.
-func exactInventory(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, next knowl.SourceOwner, id knowl.SyncRunID, expected int64, scan readywork.Scan) (bool, error) {
+func exactInventory(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, next knowl.SourceOwner, id knowl.SyncRunID, expected int64, scan readywork.Scan, heads *[]knowl.AcceptedSource) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT d.document_id,d.revision,d.accepted_source,d.maintenance_revision,d.maintenance_operation_id,d.maintenance_generation,d.last_seen_run_id
  FROM knowl_source_documents d WHERE d.scope=$1 AND d.source_id=$2 AND NOT d.deleted`, scope, next.SourceID)
 	if err != nil {
@@ -143,6 +190,9 @@ func exactInventory(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, next 
 		textual, err := app.TextualMediaType(a.MediaType)
 		if err != nil {
 			return false, nil
+		}
+		if heads != nil {
+			*heads = append(*heads, *a)
 		}
 		if textual {
 			docs = append(docs, d)

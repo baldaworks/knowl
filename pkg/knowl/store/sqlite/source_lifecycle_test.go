@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	"github.com/baldaworks/knowl/pkg/knowl/store/internal/storetest"
+	"github.com/baldaworks/knowl/pkg/knowl/store/internal/supersession"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 	"github.com/pressly/goose/v3"
 )
@@ -34,7 +36,15 @@ func TestSQLiteSourceLifecycleContract(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	storetest.RunSourceLifecycleContract(t, storetest.SourceLifecycleHarness{
-		Store:  store,
+		Store: store,
+		CheckVersion: func(ctx context.Context, v citation.Version) error {
+			tx, err := store.db.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			return supersession.CheckVersion(ctx, tx, v, scanExecution)
+		},
 		Legacy: store,
 		OpenPeer: func(t *testing.T) app.SourceLifecycleStore {
 			t.Helper()
