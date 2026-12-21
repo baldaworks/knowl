@@ -104,7 +104,7 @@ func runSourceLifecycleMigrationPostgres(t *testing.T, dsn string) {
 	}
 	operationKey, operationMeta := postgresExecutionFixture(postgresLifecycleMigrationScope, postgresLifecycleMigrationSource, now)
 	operationID := storetest.InsertLegacyReservation(t, db, operationKey, operationMeta, now)
-	if _, err := provider.UpTo(ctx, 28); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		t.Fatal(err)
 	}
 	store := &Store{db: db}

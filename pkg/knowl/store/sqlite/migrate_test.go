@@ -316,7 +316,7 @@ func TestPreviewServingChunksUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		var ok bool
-		if err = db.QueryRowContext(ctx, `SELECT instr(sql,'llms-txt')>0 AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks') FROM sqlite_schema WHERE name='knowl_source_lifecycle'`).Scan(&ok); err != nil || !ok {
+		if err = db.QueryRowContext(ctx, `SELECT instr(sql,'llms-txt')>0 AND NOT EXISTS(SELECT 1 FROM knowl_source_supersession) AND EXISTS(SELECT 1 FROM pragma_table_info('knowl_dense_pages') WHERE name='served_chunks') FROM sqlite_schema WHERE name='knowl_source_lifecycle'`).Scan(&ok); err != nil || !ok {
 			t.Fatalf("schema converged=%v: %v", ok, err)
 		}
 	}

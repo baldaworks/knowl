@@ -170,7 +170,6 @@ func TestHostRetirementCommitterBindsCoordinatorLifecycleWorkspaceAndSerializesB
 				t.Fatal("stale lifecycle reached canonical writer")
 			}
 		})
-
 	}
 	t.Run("receipt replay holds fence without lifecycle revalidation", func(t *testing.T) {
 		lifecycle, staged = hostRetirementFixture()

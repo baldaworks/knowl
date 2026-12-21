@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	orphanRecoveryProtected  = "protected"
 	orphanRecoveryNextWindow = "next-window"
 	orphanRecoveryStale      = "stale"
 	orphanRecoveryUncited    = "uncited"
@@ -31,7 +32,7 @@ func (reserver *orphanRecoveryReserver) Reserve(_ context.Context, _ knowl.Scope
 // Normal advancement must discover it from accepted history, not require an
 // adapter alias, synthetic configuration or operator migration flag.
 func TestAutomaticRetirementRecoversHistoricalOwner(t *testing.T) {
-	for _, fault := range []string{"", orphanRecoveryRaw, orphanRecoveryStale, orphanRecoveryUncited, orphanRecoveryNextWindow} {
+	for _, fault := range []string{"", orphanRecoveryProtected, orphanRecoveryRaw, orphanRecoveryStale, orphanRecoveryUncited, orphanRecoveryNextWindow} {
 		t.Run(fault, func(t *testing.T) { testAutomaticRetirementRecoversHistoricalOwner(t, fault) })
 	}
 }
@@ -112,6 +113,9 @@ func testAutomaticRetirementRecoversHistoricalOwner(t *testing.T, fault string) 
 	}
 	at := time.Now().UTC()
 	desired := []app.DesiredSourceOwner{{Owner: knowl.SourceOwner{Adapter: knowl.SourceAdapterGit, SourceID: "different-current-source"}, ConfigDigest: strings.Repeat("a", 64)}}
+	if fault == orphanRecoveryProtected {
+		desired[0].Supersedes = []knowl.SourceOwner{{Adapter: knowl.SourceAdapterFilesystem, SourceID: maintenanceTestSourceID}}
+	}
 	if err := store.ReconcileSourceLifecycles(t.Context(), app.SourceLifecycleReconcileRequest{Scope: testScope, Desired: desired, AuthorityGeneration: app.SourceLifecycleGeneration(desired), UpdatedAt: at}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +143,15 @@ func testAutomaticRetirementRecoversHistoricalOwner(t *testing.T, fault string) 
 		t.Fatal(err)
 	}
 	_, advanceErr := coordinator.Advance(t.Context())
+	if fault == orphanRecoveryProtected {
+		if advanceErr != nil || len(reserver.pages) != 0 {
+			t.Fatalf("protected orphan reserved: %v %v", reserver.pages, advanceErr)
+		}
+		if _, err := store.SourceLifecycle(t.Context(), testScope, owner); !errors.Is(err, app.ErrSourceLifecycleUnowned) {
+			t.Fatalf("synthetic proof: %v", err)
+		}
+		return
+	}
 	if fault == orphanRecoveryNextWindow {
 		if _, err := store.SourceLifecycle(t.Context(), testScope, owner); !errors.Is(err, app.ErrSourceLifecycleUnowned) {
 			t.Fatalf("first nonmatching window recovered owner: %v", err)

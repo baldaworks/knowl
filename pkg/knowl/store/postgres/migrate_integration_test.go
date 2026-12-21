@@ -45,6 +45,7 @@ func TestPostgresMigrationOperation(t *testing.T) {
 		checkLegacy := storetest.LegacySync(t, db)
 		migrationAssertSteps(t, target, knowl.MigrationUp, true, []knowl.MigrationStep{{Stream: baseMigrationStream, Version: 34}, {Stream: baseMigrationStream, Version: 35}, {Stream: nativeMigrationStream, Version: 1}, {Stream: nativeMigrationStream, Version: 2}})
 		checkLegacy()
+		nativeAssertCount(t, db, `SELECT count(*) FROM knowl_source_supersession`, 0)
 		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 2}})
 		migrationAssertSteps(t, target, knowl.MigrationDown, false, []knowl.MigrationStep{{Stream: nativeMigrationStream, Version: 1}})
 		for version := int64(35); version > 0; version-- {
