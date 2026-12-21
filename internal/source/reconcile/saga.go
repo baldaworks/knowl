@@ -35,6 +35,9 @@ func (service *Service) finalizeSaga(ctx context.Context, scope knowl.ScopeRef, 
 		}
 		defer release()
 	}
+	if err := service.checkOwner(ctx, scope, source); err != nil {
+		return sagaResult(sourceID, input.run, input), err
+	}
 	run := input.run
 	var (
 		generation     string

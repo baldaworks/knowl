@@ -90,6 +90,9 @@ func (host *Host) SyncAll(ctx context.Context) (SourceSyncAllResult, error) {
 			continue
 		}
 		result, err := host.sourceJobs.run(ctx, source, SourceTriggerManual)
+		if errors.Is(err, reconcile.ErrSourceSuperseded) {
+			continue
+		}
 		if err != nil {
 			partial = true
 		}

@@ -230,6 +230,30 @@ func NewService(dependencies Dependencies, options Options) (*Service, error) {
 	return service, nil
 }
 
+// ErrSourceSuperseded ends scheduling for an exact owner after verified handoff.
+var ErrSourceSuperseded = fmt.Errorf("source superseded: %w", app.ErrSourceLifecycleConflict)
+
+func (service *Service) checkOwner(ctx context.Context, scope knowl.ScopeRef, source knowl.Source) error {
+	if service.sourceLifecycle == nil {
+		return nil
+	}
+	owner, err := app.SourceOwnerFromType(source.Type, source.ID)
+	if err != nil {
+		return err
+	}
+	current, err := service.sourceLifecycle.SourceLifecycle(ctx, scope, owner)
+	if errors.Is(err, app.ErrSourceLifecycleUnowned) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current.State == knowl.SourceLifecycleSuperseded {
+		return ErrSourceSuperseded
+	}
+	return nil
+}
+
 // SyncSource synchronizes exactly one enabled configured source under its lease.
 func (service *Service) SyncSource(ctx context.Context, scope knowl.ScopeRef, source knowl.Source) (Result, error) {
 	if err := ctx.Err(); err != nil {
@@ -244,6 +268,9 @@ func (service *Service) SyncSource(ctx context.Context, scope knowl.ScopeRef, so
 		return Result{SourceID: source.ID, FailureClass: classInProgress}, ErrSyncInProgress
 	}
 	defer service.release(key)
+	if err := service.checkOwner(ctx, scope, source); err != nil {
+		return Result{SourceID: source.ID, FailureClass: classState}, err
+	}
 	result, err := service.stageEngine(ctx, scope, adapter, source)
 	result.SourceID = source.ID
 	if err != nil && result.FailureClass == "" {
@@ -272,6 +299,9 @@ func (service *Service) SyncAll(ctx context.Context, scope knowl.ScopeRef, sourc
 	partial := false
 	for _, source := range selected {
 		result, err := service.SyncSource(ctx, scope, source)
+		if errors.Is(err, ErrSourceSuperseded) {
+			continue
+		}
 		if err != nil {
 			partial = true
 			if result.FailureClass == "" {
@@ -325,6 +355,11 @@ func (service *Service) Recover(ctx context.Context, scope knowl.ScopeRef, sourc
 	results := make([]Result, 0, len(orderedIDs))
 	failed := false
 	for _, sourceID := range orderedIDs {
+		if err := service.checkOwner(ctx, scope, configured[sourceID]); errors.Is(err, ErrSourceSuperseded) {
+			continue
+		} else if err != nil {
+			return results, err
+		}
 		result := service.recoverSource(ctx, scope, configured[sourceID], pending[sourceID])
 		results = append(results, result)
 		if result.FailureClass != "" {
