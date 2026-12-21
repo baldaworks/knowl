@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
+	"github.com/yuin/goldmark/v2/ast"
+	"github.com/yuin/goldmark/v2/parser"
 )
 
 // TransferReview scopes reassessment to one verified revision and one isolated span.
@@ -39,6 +41,10 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 	lines := strings.Split(d.doc.Body, "\n")
 	originals := slices.Clone(lines)
 	whole := len(d.page.SourceRefs) == 1
+	var allowed map[int]bool
+	if !whole {
+		allowed = plainParagraphLines(d.doc.Body)
+	}
 	remaining := p.requestBudget.MaxBytes
 	for _, ref := range d.page.SourceRefs {
 		s, changed := d.changed[ref]
@@ -59,7 +65,7 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 					index = i
 				}
 			}
-			if index < 0 || !plainTransferClaim(original) || strings.Contains(d.doc.Body, "```") || strings.Contains(d.doc.Body, "~~~") || strings.Contains(d.doc.Body, "<!--") || strings.Count(d.doc.Body, ref) != 1 {
+			if index < 0 || !plainTransferClaim(original) || !allowed[index] || strings.Count(d.doc.Body, ref) != 1 {
 				return "", ErrRetirementPlanInvalid
 			}
 		}
@@ -98,4 +104,35 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 func plainTransferClaim(text string) bool {
 	first, _ := utf8.DecodeRuneInString(text)
 	return unicode.IsLetter(first) && !strings.ContainsAny(text, "[]<>|`*_~\n\r")
+}
+
+// Only top-level paragraphs containing plain text can supply attributed lines.
+// A matching suffix in a code block, HTML example or heading is not a claim.
+func plainParagraphLines(body string) map[int]bool {
+	offsets := map[int]int{0: 0}
+	for i, b := range body {
+		if b == '\n' {
+			offsets[i+1] = len(offsets)
+		}
+	}
+	root := parser.New().Parse([]byte(body))
+	lines := map[int]bool{}
+blocks:
+	for child := root.FirstChild(); child != nil; child = child.NextSibling() {
+		p, ok := child.(*ast.Paragraph)
+		if !ok {
+			continue
+		}
+		for n := p.FirstChild(); n != nil; n = n.NextSibling() {
+			if _, plain := n.(*ast.Text); !plain {
+				continue blocks
+			}
+		}
+		for _, segment := range p.Source() {
+			if line, ok := offsets[segment.Start]; ok {
+				lines[line] = true
+			}
+		}
+	}
+	return lines
 }

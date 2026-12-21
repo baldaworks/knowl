@@ -25,6 +25,12 @@ func (m *reviewIncident) ReviewTransfer(_ context.Context, in app.TransferReview
 	if in.Evidence.Source != m.want || in.Evidence.Text != "Reviewed filesystem fact." {
 		return "", errors.New("unexpected revision")
 	}
+	if in.Path == incidentPagePath {
+		if m.calls == 1 {
+			return "", context.DeadlineExceeded
+		}
+		return "Unsupported [citation]", nil
+	}
 	return "# Runtime contribution catalog\n\nReviewed filesystem fact.\n", nil
 }
 
@@ -72,7 +78,7 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 	}
 	index := &interruptedIndex{SearchIndex: store}
 	reviewer := &reviewIncident{incidentMaintainer: &incidentMaintainer{content: content}, want: want}
-	// An inseparable claim on the mixed page must leave its complete
+	// A failed review alongside an exact match must leave the complete
 	// preimage intact without stopping the single-source page below.
 	blocked, err := app.NewRetirementPageService(content, store, index, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
 	if err != nil {
@@ -86,9 +92,13 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 		return docs[0].Content
 	}
 	before := readMixed()
-	if _, err := blocked.RunToTerminal(ctx, incidentClaim(t, store, mixed, "mixed")); !errors.Is(err, app.ErrRetirementPlanInvalid) || readMixed() != before || reviewer.calls != 0 {
-		t.Fatalf("unsafe mixed review: %v", err)
+	mixedClaim := incidentClaim(t, store, mixed, "mixed")
+	for i, wantErr := range []error{app.ErrRetirementMaintainerFailed, app.ErrRetirementPlanInvalid} {
+		if _, err := blocked.RunToTerminal(ctx, mixedClaim); !errors.Is(err, wantErr) || readMixed() != before || reviewer.calls != i+1 {
+			t.Fatalf("mixed review %d: %v calls=%d", i, err, reviewer.calls)
+		}
 	}
+	reviewer.calls = 0
 	var digest string
 	write := committer.commit
 	writes := 0

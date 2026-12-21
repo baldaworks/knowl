@@ -91,6 +91,12 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 	}
 	inline := incidentAccept(t, content, "inline", "application-note", "v1", "Accepted application fact.")
 	refs := []string{oldRef, app.SourceRefKey(docs[0]), app.SourceRefKey(inline)}
+	mixedBody := "Obsolete filesystem fact. " + incidentRetainedFacts
+	if mode == incidentPublishMode {
+		direct := incidentAccept(t, content, "wiki-filesystem", "docs/reference/duplicate.md", incidentRevision, "Obsolete filesystem fact.")
+		refs = append(refs, app.SourceRefKey(direct))
+		mixedBody = "Obsolete filesystem fact. [" + oldRef + "]\n\n" + incidentRetainedFacts
+	}
 	slices.Sort(refs)
 	writeRootCatalogTargets(t, content, "concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md")
 	schema, err := content.Schema(ctx, testScope)
@@ -98,7 +104,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string) 
 		t.Fatal(err)
 	}
 	bootstrap := domain.ValidatedEditPlan{OperationID: "incident-before-lifecycle", Scope: testScope, SchemaDigest: schema.Digest, RequiredSourceRef: oldRef, SourceRefs: refs, Edits: []domain.FileEdit{
-		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, "Obsolete filesystem fact. "+incidentRetainedFacts)},
+		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, mixedBody)},
 		{Path: "wiki/concepts/obsolete-filesystem.md", Content: incidentMarkdown("concepts/obsolete-filesystem", []string{oldRef}, "Obsolete filesystem fact.")},
 	}}
 	stage, err := content.Workspace.StagePlan(ctx, bootstrap)
