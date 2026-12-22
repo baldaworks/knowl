@@ -414,9 +414,12 @@ func runPostgresRetrievalReportGuardsAndRestart(t *testing.T, dsn string) {
 	}
 }
 
-func runPostgresEmbeddingMigrationDownPreservesLexicalAndOperations(t *testing.T, dsn string) {
-	store, snapshot, _, _ := embeddingFixture(t, dsn)
+func runPostgresEmbeddingMigrationDownPreservesLexicalAndOperations(t *testing.T, parentDSN string) {
+	// Other contracts create accepted supersessions that cannot be represented before migration 36.
+	dsn := nativeDatabase(t, parentDSN, "embedding_downgrade")
 	lexical := nativeOpen(t, dsn)
+	nativeExec(t, lexical.db, `CREATE EXTENSION vector`)
+	store, snapshot, _, _ := embeddingFixture(t, dsn)
 	reserved, err := store.Reserve(t.Context(), knowl.OperationKey{Scope: snapshot.Scope, Source: knowl.SourceRef{Adapter: embeddingTestAdapter, ID: "down"}, Version: knowl.SourceVersion{Version: "1", Digest: embeddingTestDigest}}, knowl.OperationMeta{SchemaDigest: testSchemaDigest})
 	if err != nil {
 		t.Fatal(err)
