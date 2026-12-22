@@ -2,6 +2,7 @@ package knowl
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -55,7 +56,7 @@ func (i *interruptedIndex) Project(ctx context.Context, c domain.ContentCommit) 
 	}
 	return nil
 }
-func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
+func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
 	t.Helper()
 	ctx := t.Context()
 	ids, err := store.ResumeReady(ctx, testScope, 20)
@@ -87,6 +88,16 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 	if id == "" {
 		t.Fatalf("no transfer for %v", old)
 	}
+	driver := "sqlite"
+	if dbPath == "" {
+		driver = "pgx"
+		dbPath = os.Getenv("KNOWL_POSTGRES_DSN")
+	}
+	db, err := sql.Open(driver, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
 	index := &interruptedIndex{SearchIndex: store}
 	reviewer := &reviewIncident{incidentMaintainer: &incidentMaintainer{content: content}, want: want}
 	// A failed review alongside an exact match must leave the complete
@@ -206,6 +217,10 @@ func testTransferRecovery(t *testing.T, content *hostMaintenanceContent, store i
 		blocked = pages
 		claim := incidentClaim(t, store, id, fmt.Sprintf("transfer-%d", i))
 		result, runErr := pages.RunToTerminal(ctx, claim)
+		var receipts int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM knowl_transfer_resolutions WHERE scope=$1 AND operation_id=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, testScope, id, old.Adapter, old.SourceID).Scan(&receipts); err != nil || i < 3 && receipts != 0 || i == 3 && receipts != 1 {
+			t.Fatalf("receipts %d after step %d: %v", receipts, i, err)
+		}
 		if i < 3 {
 			wantErr := app.ErrProjection
 			if i == 0 {

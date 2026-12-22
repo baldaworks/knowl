@@ -244,7 +244,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 			t.Fatal(err)
 		}
 		if mode == incidentPublishMode {
-			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
+			testTransferRecovery(t, dbPath, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
 			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)

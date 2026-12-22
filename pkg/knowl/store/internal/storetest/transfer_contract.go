@@ -194,9 +194,9 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	wrong.Lease.Token = "expired"
 	check(wrong, stageDigest, app.ErrWorkLeaseConflict)
 	ack := h.Store.(interface {
-		CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit) error
+		CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit, resolved []knowl.SourceOwner) error
 	})
-	if err := ack.CommitTransferOutcome(ctx, wrong, knowl.ContentCommit{Generation: "wrong-claim"}); !errors.Is(err, app.ErrWorkLeaseConflict) {
+	if err := ack.CommitTransferOutcome(ctx, wrong, knowl.ContentCommit{Generation: "wrong-claim"}, nil); !errors.Is(err, app.ErrWorkLeaseConflict) {
 		t.Fatalf("unfenced completion: %v", err)
 	}
 	check(staged, "wrong-stage", app.ErrWorkLeaseConflict)

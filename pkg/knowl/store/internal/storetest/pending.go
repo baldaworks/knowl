@@ -10,7 +10,7 @@ import (
 // PendingBinding checks that a 00035 pending declaration survives upgrade unchanged.
 func PendingBinding(t *testing.T, db *sql.DB, upgrade func()) {
 	t.Helper()
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO knowl_source_supersession VALUES ('test','git','old','git','new','pending',7,NULL)`); err != nil {
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO knowl_source_supersession (scope, predecessor_adapter, predecessor_id, successor_adapter, successor_id, phase, generation, accepted_run_id) VALUES ('test','git','old','git','new','pending',7,NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	upgrade()

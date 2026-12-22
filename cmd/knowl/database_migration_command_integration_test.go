@@ -57,10 +57,10 @@ profiles:
 `, dsn))
 	args := []string{databaseMigrationConfigDirFlag, configRoot, migrateCommandName}
 	result := runDatabaseMigrationCommand(t, args, domain.MigrationUp)
-	if result.Backend != "postgres" || result.Direction != domain.MigrationUp || len(result.Steps) != 39 || result.Steps[38] != (domain.MigrationStep{Stream: "pgvector", Version: 2}) {
+	if result.Backend != "postgres" || result.Direction != domain.MigrationUp || len(result.Steps) != 40 || result.Steps[39] != (domain.MigrationStep{Stream: "pgvector", Version: 2}) {
 		t.Fatalf("native PostgreSQL up=%+v", result)
 	}
-	assertPostgresCommandVersion(t, db, 37, 2)
+	assertPostgresCommandVersion(t, db, 38, 2)
 	result = runDatabaseMigrationCommand(t, args, domain.MigrationUp)
 	if result.Steps == nil || len(result.Steps) != 0 {
 		t.Fatalf("repeat native up=%+v", result)
@@ -71,17 +71,17 @@ profiles:
 	if len(result.Steps) != 1 || result.Steps[0] != (domain.MigrationStep{Stream: "pgvector", Version: 2}) {
 		t.Fatalf("lexical-mode native down=%+v", result)
 	}
-	assertPostgresCommandVersion(t, db, 37, 1)
+	assertPostgresCommandVersion(t, db, 38, 1)
 	result = runDatabaseMigrationCommand(t, args, domain.MigrationDown)
 	if len(result.Steps) != 1 || result.Steps[0] != (domain.MigrationStep{Stream: "pgvector", Version: 1}) {
 		t.Fatalf("original native down=%+v", result)
 	}
-	assertPostgresCommandVersion(t, db, 37, 0)
+	assertPostgresCommandVersion(t, db, 38, 0)
 	result = runDatabaseMigrationCommand(t, args, domain.MigrationDown)
-	if len(result.Steps) != 1 || result.Steps[0] != (domain.MigrationStep{Stream: databaseMigrationBaseStream, Version: 37}) {
+	if len(result.Steps) != 1 || result.Steps[0] != (domain.MigrationStep{Stream: databaseMigrationBaseStream, Version: 38}) {
 		t.Fatalf("base down=%+v", result)
 	}
-	assertPostgresCommandVersion(t, db, 36, 0)
+	assertPostgresCommandVersion(t, db, 37, 0)
 	if _, err := os.Stat("uninitialized"); !os.IsNotExist(err) {
 		t.Fatalf("database command initialized workspace: %v", err)
 	}

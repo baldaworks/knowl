@@ -61,6 +61,21 @@ func TestTransferPlan(t *testing.T) {
 	if err != nil || !slices.Equal(wiki.SourceRefs(string(raw)), want) || d.doc.Body != "Body  \n" || len(d.changed) != 0 {
 		t.Fatalf("%s %v", raw, err)
 	}
+	out := transferOutcomes{content: f}
+	out.claim.Descriptor.OperationID = "transfer"
+	out.claim.Descriptor.Schema.Scope = transferTestScope
+	out.claim.Descriptor.RetirementPage = &knowl.RetirementPageExecutionDescriptor{PageID: page.ID, Transfer: &knowl.TransferPage{Owners: owners}}
+	page.SourceRefs = wiki.SourceRefs(page.Content)
+	commit := knowl.ContentCommit{OperationID: "transfer", Files: []string{page.Path}, Snapshot: knowl.WorkspaceSnapshot{Scope: transferTestScope, Pages: []knowl.PageSnapshot{page}}}
+	commit.Snapshot.Pages[0].SourceRefs = want
+	resolved, err := out.resolved(t.Context(), commit)
+	if err != nil || !slices.Equal(resolved, owners[:2]) {
+		t.Fatal(resolved, err)
+	}
+	commit.Snapshot.Pages[0].SourceRefs = append(slices.Clone(want), "unknown")
+	if resolved, err = out.resolved(t.Context(), commit); err != nil || len(resolved) != 0 {
+		t.Fatal(resolved, err)
+	}
 	if _, err := planTransfer(t.Context(), m, f, transferTestScope, page, owners[2:]); !errors.Is(err, ErrRetirementEvidenceUnavailable) {
 		t.Fatal(err)
 	}
