@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -15,17 +16,22 @@ type transferCommitter interface {
 
 type transferOutcomes struct {
 	OperationStore
-	claim knowl.WorkClaim
+	claim   knowl.WorkClaim
+	content RetirementContentReader
 }
 
 func (o transferOutcomes) CommitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit) error {
 	store, ok := o.OperationStore.(interface {
-		CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit) error
+		CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit, resolved []knowl.SourceOwner) error
 	})
 	if !ok || id != o.claim.Operation.ID {
 		return ErrExecutionDescriptorUnavailable
 	}
-	return store.CommitTransferOutcome(ctx, o.claim, commit)
+	owners, err := o.resolved(ctx, commit)
+	if err != nil {
+		return err
+	}
+	return store.CommitTransferOutcome(ctx, o.claim, commit, owners)
 }
 
 func (s *RetirementPageService) transferPlan(ctx context.Context, claim knowl.WorkClaim) (knowl.ValidatedEditPlan, error) {
@@ -81,4 +87,38 @@ func (s *RetirementPageService) transferPlan(ctx context.Context, claim knowl.Wo
 		return empty, err
 	}
 	return knowl.ValidatedEditPlan{OperationID: string(d.OperationID), Scope: scope, SchemaDigest: schema.Digest, Retirement: r, SourceRefs: refs, Edits: []knowl.FileEdit{{Path: page.Path, Action: knowl.SourceMutationWrite, ExpectedDigest: page.Digest, Content: raw}}}, nil
+}
+
+// PublishTransferStage verified that each claimed predecessor was present.
+// After projection only owners absent from the entire resulting page qualify.
+func (o transferOutcomes) resolved(ctx context.Context, c knowl.ContentCommit) ([]knowl.SourceOwner, error) {
+	d := o.claim.Descriptor
+	if c.OperationID != string(d.OperationID) || c.Snapshot.Scope != d.Schema.Scope {
+		return nil, nil
+	}
+	for _, p := range c.Snapshot.Pages {
+		if p.ID != d.RetirementPage.PageID || !slices.Contains(c.Files, p.Path) || len(p.SourceRefs) == 0 || p.Digest == "" {
+			continue
+		}
+		sources, err := o.content.ResolveAcceptedSources(ctx, c.Snapshot.Scope, p.SourceRefs)
+		if err != nil {
+			return nil, err
+		}
+		retained := map[knowl.SourceOwner]bool{}
+		for _, ref := range p.SourceRefs {
+			s, ok := sources[ref]
+			if !ok || s.Scope != c.Snapshot.Scope || ValidateAcceptedSourceDescriptor(s) != nil || !SourceRefMatches(ref, s) {
+				return nil, nil
+			}
+			retained[knowl.SourceOwner{Adapter: knowl.SourceAdapterID(s.Source.Adapter), SourceID: s.SourceDocument.SourceID}] = true
+		}
+		var resolved []knowl.SourceOwner
+		for _, owner := range d.RetirementPage.Transfer.Owners {
+			if !retained[owner] {
+				resolved = append(resolved, owner)
+			}
+		}
+		return resolved, nil
+	}
+	return nil, nil
 }

@@ -271,17 +271,17 @@ func (store *Store) MarkApplying(ctx context.Context, id knowl.OperationID, leas
 
 // CommitOutcome marks a canonical content commit as complete.
 func (store *Store) CommitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit) error {
-	return store.commitOutcome(ctx, id, commit, "")
+	return store.commitOutcome(ctx, id, commit, "", nil)
 }
 
-func (store *Store) CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit) error {
+func (store *Store) CommitTransferOutcome(ctx context.Context, claim knowl.WorkClaim, commit knowl.ContentCommit, resolved []knowl.SourceOwner) error {
 	if claim.Lease.Token == "" || claim.Descriptor.RetirementPage == nil || claim.Descriptor.RetirementPage.Transfer == nil || claim.Operation.ID != claim.Descriptor.OperationID {
 		return app.ErrWorkLeaseConflict
 	}
-	return store.commitOutcome(ctx, claim.Operation.ID, commit, claim.Lease.Token)
+	return store.commitOutcome(ctx, claim.Operation.ID, commit, claim.Lease.Token, resolved)
 }
 
-func (store *Store) commitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit, token string) error {
+func (store *Store) commitOutcome(ctx context.Context, id knowl.OperationID, commit knowl.ContentCommit, token string, resolved []knowl.SourceOwner) error {
 	if strings.TrimSpace(commit.Generation) == "" {
 		return fmt.Errorf("commit generation is required: %w", ErrConflict)
 	}
@@ -313,6 +313,11 @@ func (store *Store) commitOutcome(ctx context.Context, id knowl.OperationID, com
 		}
 		if current.status != knowl.StatusApplying {
 			return invalidTransition(current.status, knowl.StatusCommitted)
+		}
+		if len(resolved) > 0 {
+			if err := supersession.Record(ctx, tx, commit, resolved, nowTime(), true); err != nil {
+				return err
+			}
 		}
 		return updateOperationTx(ctx, tx, id,
 			"status = $1, commit_generation = $2, failure_class = '', failure_reason = '', lease_token = '', lease_expires_at = NULL, work_lease_token = '', work_lease_expires_at = NULL, updated_at = $3",

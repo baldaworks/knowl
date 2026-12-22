@@ -21,6 +21,8 @@ import (
 const incidentPublishMode = "publish"
 const incidentPageID domain.PageID = "concepts/runtime-contribution-catalog"
 const incidentPagePath = "wiki/concepts/runtime-contribution-catalog.md"
+const incidentObsoletePath = "wiki/concepts/obsolete-filesystem.md"
+const incidentBlockedOwner = "wiki-filesystem:balda-docs"
 const incidentRevision = "220fccbd15b7f9dfc03aaf66871aed418c5d42d691afd1c16e5ddcdd01cd304c"
 const incidentSourceID domain.SourceID = "balda-docs"
 const incidentRetainedFacts = "Current Git runtime fact. Accepted application fact."
@@ -101,7 +103,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	slices.Sort(refs)
 	targets := []string{"concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md"}
 	if mode == incidentPublishMode {
-		targets = append(targets, "concepts/edited.md", "concepts/paused.md")
+		targets = append(targets, "concepts/edited.md", "concepts/paused.md", "concepts/direct.md")
 	}
 	writeRootCatalogTargets(t, content, targets...)
 	schema, err := content.Schema(ctx, testScope)
@@ -110,7 +112,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	}
 	bootstrap := domain.ValidatedEditPlan{OperationID: "incident-before-lifecycle", Scope: testScope, SchemaDigest: schema.Digest, RequiredSourceRef: oldRef, SourceRefs: refs, Edits: []domain.FileEdit{
 		{Path: incidentPagePath, Content: incidentMarkdown(incidentPageID, refs, mixedBody)},
-		{Path: "wiki/concepts/obsolete-filesystem.md", Content: incidentMarkdown("concepts/obsolete-filesystem", []string{oldRef}, "Obsolete filesystem fact.")},
+		{Path: incidentObsoletePath, Content: incidentMarkdown("concepts/obsolete-filesystem", []string{oldRef}, "Obsolete filesystem fact.")},
 	}}
 	for _, target := range targets[2:] {
 		id := domain.PageID(strings.TrimSuffix(target, ".md"))
@@ -188,7 +190,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 		_, runErr := ingest.RunToTerminal(ctx, claim)
 		operation, readErr := store.Operation(ctx, testScope, reserved.OperationID)
 		if runErr == nil || readErr != nil || operation.Status != domain.StatusFailed || !slices.ContainsFunc(operation.Diagnostics, func(d domain.MaintenanceDiagnostic) bool {
-			return d.Code == app.SourceLifecycleUnownedCode && d.Target == "wiki-filesystem:balda-docs"
+			return d.Code == app.SourceLifecycleUnownedCode && d.Target == incidentBlockedOwner
 		}) {
 			t.Fatalf("original blocked operation = %#v, run=%v read=%v", operation, runErr, readErr)
 		}
@@ -244,7 +246,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 			t.Fatal(err)
 		}
 		if mode == incidentPublishMode {
-			testTransferRecovery(t, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
+			testTransferRecovery(t, dbPath, reservations, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
 			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)
@@ -299,7 +301,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	}
 	if protect {
 		before := mustReadHierarchyFile(t, content, incidentPagePath)
-		obsolete := mustReadHierarchyFile(t, content, "wiki/concepts/obsolete-filesystem.md")
+		obsolete := mustReadHierarchyFile(t, content, incidentObsoletePath)
 		for _, item := range work.Items {
 			_, runErr := pages.RunToTerminal(ctx, incidentClaim(t, store, item.Operation.ID, "protect"))
 			if !errors.Is(runErr, app.ErrRetirementLifecycleConflict) {
@@ -309,7 +311,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 		if ok, err := store.SourceProtected(ctx, testScope, legacyOwner); !ok || err != nil {
 			t.Fatalf("not protected: %v", err)
 		}
-		if !bytes.Equal(before, mustReadHierarchyFile(t, content, incidentPagePath)) || !bytes.Equal(obsolete, mustReadHierarchyFile(t, content, "wiki/concepts/obsolete-filesystem.md")) {
+		if !bytes.Equal(before, mustReadHierarchyFile(t, content, incidentPagePath)) || !bytes.Equal(obsolete, mustReadHierarchyFile(t, content, incidentObsoletePath)) {
 			t.Fatal("stale retirement changed canonical evidence")
 		}
 		if after, err := store.Operation(ctx, testScope, history.ID); err != nil || !reflect.DeepEqual(originalOperation, after) {
@@ -329,7 +331,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	if err != nil || len(current) != 1 || !slices.Equal(current[0].SourceRefs, retained) || strings.TrimSpace(current[0].Body) != "# Runtime contribution catalog\n\n"+incidentRetainedFacts {
 		t.Fatalf("retired canonical = %#v, %v", current, err)
 	}
-	if _, err = os.Stat(filepath.Join(content.Root(), "wiki/concepts/obsolete-filesystem.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Stat(filepath.Join(content.Root(), incidentObsoletePath)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("obsolete page still exists: %v", err)
 	}
 	retry, err := store.RetrySourceMaintenance(ctx, app.SourceMaintenanceRetryRequest{Scope: testScope, SourceID: incidentSourceID, FailureClasses: failureClasses})
@@ -399,14 +401,27 @@ func incidentClaim(t *testing.T, store incidentStore, id domain.OperationID, tok
 type incidentMaintainer struct{ content *hostMaintenanceContent }
 
 func (m *incidentMaintainer) Plan(ctx context.Context, input domain.MaintenanceInput) (domain.ModelEditPlan, error) {
-	pages, err := m.content.ReadPages(ctx, testScope, []domain.PageID{incidentPageID}, app.DefaultReadLimits())
+	pageID := incidentPageID
+	if input.Source.Version.Version == "changed-version" || input.Source.Version.Version == "duplicate" {
+		pageID = "concepts/obsolete-filesystem"
+	}
+	pages, err := m.content.ReadPages(ctx, testScope, []domain.PageID{pageID}, app.DefaultReadLimits())
 	if err != nil || len(pages) != 1 {
 		return domain.ModelEditPlan{}, fmt.Errorf("incident page unavailable: %w", err)
 	}
 	refs := append(slices.Clone(pages[0].SourceRefs), app.SourceRefKey(input.Source))
 	slices.Sort(refs)
 	refs = slices.Compact(refs)
-	return domain.ModelEditPlan{SchemaDigest: input.Schema.Digest, SourceRefs: refs, Edits: []domain.FileEdit{{Path: incidentPagePath, ExpectedDigest: pages[0].Digest, Content: incidentMarkdown(incidentPageID, refs, incidentRetainedFacts)}}}, nil
+	plan := domain.ModelEditPlan{SchemaDigest: input.Schema.Digest, SourceRefs: refs, Edits: []domain.FileEdit{{Path: pages[0].Path, ExpectedDigest: pages[0].Digest, Content: incidentMarkdown(pageID, refs, incidentRetainedFacts)}}}
+	if input.Source.Version.Version == "duplicate" {
+		more, e := m.content.ReadPages(ctx, testScope, []domain.PageID{"concepts/direct"}, app.DefaultReadLimits())
+		if e != nil || len(more) != 1 {
+			return domain.ModelEditPlan{}, app.ErrRetirementPageStale
+		}
+		p := more[0]
+		plan.Edits = append(plan.Edits, domain.FileEdit{Path: p.Path, ExpectedDigest: p.Digest, Content: incidentMarkdown(p.ID, p.SourceRefs, incidentRetainedFacts)})
+	}
+	return plan, nil
 }
 func (m *incidentMaintainer) PlanRetirement(_ context.Context, input domain.RetirementInput) (domain.RetirementModelPlan, error) {
 	refs := make([]string, 0, len(input.Evidence))

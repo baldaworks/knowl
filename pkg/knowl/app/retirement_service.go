@@ -371,7 +371,7 @@ func (service *RetirementPageService) apply(ctx context.Context, result IngestRe
 	descriptor := claim.Descriptor
 	ops := service.operations
 	if descriptor.RetirementPage.Transfer != nil {
-		ops = transferOutcomes{service.operations, claim}
+		ops = transferOutcomes{service.operations, claim, service.content}
 	}
 	scope, id := descriptor.Schema.Scope, descriptor.OperationID
 	tail, err := runApplyTail(ctx, applyTailRequest{

@@ -675,7 +675,23 @@ Each publication checks current source authority, page revision and lease.
 After an interruption the worker resumes the staged edit or replays indexing
 from the committed revision. Completion requires successful indexing. Stop
 new claims and drain committed recovery before downgrading.
- A predecessor moves from `superseded` to
+
+After indexing, Knowl automatically retries a failed maintenance operation
+only when every diagnostic is `retirement.unowned_ref` and each exact page
+and predecessor in that scope has a verified replacement with no remaining
+reference to that predecessor. The document revision and maintenance
+reservation must still be current, with no active lease. Ambiguous or
+missing evidence, mixed failures and unrelated operations stay gated.
+
+Migration 00038 persists page confirmations across restarts. The worker
+records the consumed set on the operation in the same transaction that
+makes it runnable. If the operation fails again, the same set cannot trigger
+another automatic retry. The scheduler discovers queued work on restart even
+if the wake signal was lost. Explicit `knowl source retry` still uses the
+operator’s filters and manual retry counter. Preserve confirmations and
+consumed markers when restoring a backup.
+
+A predecessor moves from `superseded` to
 `retiring` and then to `deleted` only after a separate full scan at each
 step finds no references and outstanding publishers have drained. A completed
 binding remains terminal if the declaration changes.
