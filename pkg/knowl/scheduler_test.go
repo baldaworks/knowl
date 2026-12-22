@@ -1115,3 +1115,36 @@ func TestSchedulerDrainContextCanceled(t *testing.T) {
 		t.Errorf("result.Completed = %d, want 1", result.Completed)
 	}
 }
+
+func TestCommittedTransferWakesIdleScheduler(t *testing.T) {
+	store := &schedulerStore{}
+	completed := make(chan domain.OperationID, 1)
+	scheduler := newTestScheduler(t, store, runnerFunc(func(_ context.Context, claim domain.WorkClaim) (app.IngestResult, error) {
+		completed <- claim.Operation.ID
+		claim.Operation.Status = domain.StatusCommitted
+		return app.IngestResult{Operation: claim.Operation}, nil
+	}), schedulerOptions{})
+	ctx := t.Context()
+	if err := scheduler.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer stopScheduler(t, scheduler)
+	transfer := retirementSchedulerClaim("published")
+	transfer.Descriptor.RetirementPage = &domain.RetirementPageExecutionDescriptor{Transfer: &domain.TransferPage{}}
+	_, _, err := scheduler.runClaimUsing(ctx, transfer, runnerFunc(func(_ context.Context, c domain.WorkClaim) (app.IngestResult, error) {
+		store.addClaim(schedulerClaim("resolved"))
+		c.Operation.Status = domain.StatusCommitted
+		return app.IngestResult{Operation: c.Operation, Commit: &domain.ContentCommit{}}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-completed:
+		if id != "resolved" {
+			t.Fatal(id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("idle scheduler did not pick up resolved operation")
+	}
+}

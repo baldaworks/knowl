@@ -291,6 +291,53 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 	}) {
 		t.Fatal(found, err)
 	}
+	checkRestartedRetry(t, db, store, reopen, reservations[2].OperationID)
+}
+
+func checkRestartedRetry(t *testing.T, db *sql.DB, store incidentStore, reopen func() (incidentStore, error), wantID domain.OperationID) {
+	t.Helper()
+	ctx := t.Context()
+	// Direct invocation bypassed scheduler wakeup. Startup inspection alone
+	// must reclaim the remaining released operation after a full reopen.
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restarted.Close() }()
+	var before string
+	readMarker := func(dest *string) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT consumed_resolution FROM knowl_operations WHERE operation_id=$1`, wantID).Scan(dest); err != nil || *dest == "" {
+			t.Fatal("missing retry receipt", err)
+		}
+	}
+	readMarker(&before)
+	picked := make(chan struct{}, 1)
+	scheduler := newTestScheduler(t, restarted, runnerFunc(func(ctx context.Context, c domain.WorkClaim) (app.IngestResult, error) {
+		err := restarted.Fail(ctx, c.Operation.ID, domain.Failure{Class: "test.transfer_failure"})
+		if c.Operation.ID == wantID && err == nil {
+			picked <- struct{}{}
+		}
+		c.Operation.Status = domain.StatusFailed
+		return app.IngestResult{Operation: c.Operation}, err
+	}), schedulerOptions{now: time.Now})
+	if err := scheduler.start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer stopScheduler(t, scheduler)
+	select {
+	case <-picked:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retry lost across restart")
+	}
+	var after string
+	readMarker(&after)
+	if before != after {
+		t.Fatal("resolution marker changed across restart")
+	}
 }
 
 func TestTransferKeepsClaimAcrossRenewal(t *testing.T) {
@@ -338,7 +385,7 @@ func checkRepeatedResolution(t *testing.T, db *sql.DB, store incidentStore, reop
 	if err := store.(app.OperationDiagnosticStore).SaveOperationDiagnostics(ctx, testScope, id, retry.Operation.WorkAttempt, ds); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Fail(ctx, id, domain.Failure{Class: "source"}); err != nil {
+	if err := store.Fail(ctx, id, domain.Failure{Class: "test.transfer_failure"}); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := reopen()

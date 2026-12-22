@@ -709,6 +709,11 @@ func (scheduler *operationScheduler) runClaimUsing(ctx context.Context, claim do
 		renewalDone <- scheduler.renew(ctx, stopRenewal, cancelExecution, claim)
 	}()
 	result, err := runner.RunToTerminal(executionCtx, claim)
+	// A confirmed transfer may have released maintenance work in the same
+	// transaction. Wake idle slots only after the durable acknowledgement.
+	if err == nil && isTransferClaim(claim) && result.Commit != nil && result.Operation.Status == domain.StatusCommitted {
+		scheduler.Wake("")
+	}
 	close(stopRenewal)
 	leaseToken := <-renewalDone
 	cancelExecution()
