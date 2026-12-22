@@ -142,6 +142,7 @@ type OperatorDocumentSummary struct {
 
 // OperatorSourceDetail combines safe source status and a bounded document list.
 type OperatorSourceDetail struct {
+	Transfers []TransferStatus                      `json:"transfers,omitempty"`
 	Source    OperatorSourceSummary                 `json:"source"`
 	Documents OperatorList[OperatorDocumentSummary] `json:"documents"`
 }

@@ -96,6 +96,7 @@ type SourceRetirementReadinessStatus struct {
 
 // SourceRetirementStatus is the typed operator view of one exact owner.
 type SourceRetirementStatus struct {
+	Transfers            []TransferStatus                `json:"transfers,omitempty"`
 	RecoveryProofDigest  string                          `json:"recovery_proof_digest,omitempty"`
 	Owner                SourceOwner                     `json:"owner"`
 	State                SourceLifecycleState            `json:"state"`

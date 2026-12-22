@@ -6,12 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/baldaworks/knowl/internal/httpapi/server"
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/internal/retirementcommit"
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -122,6 +126,10 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 		if _, err := blocked.RunToTerminal(ctx, mixedClaim); !errors.Is(err, wantErr) || readMixed() != before || reviewer.calls != i+1 {
 			t.Fatalf("mixed review %d: %v calls=%d", i, err, reviewer.calls)
 		}
+	}
+	failure := domain.Failure{Class: "retirement_plan", Reason: app.RetirementPlanInvalidCode, OperationID: string(mixed)}
+	if err := store.FailClaim(ctx, testScope, mixed, mixedClaim.Lease.Token, failure); err != nil {
+		t.Fatal(err)
 	}
 	staged := func(id domain.OperationID) domain.WorkClaim {
 		t.Helper()
@@ -243,6 +251,7 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 				t.Fatalf("retry step %d operation %d %v diagnostics %v error %v", i, j, op.Status, op.Diagnostics, readErr)
 			}
 		}
+		verifyTransferInterfaces(t, store, content, pages, fence, old)
 		var raw string
 		var evidence struct{ Changed, Retries int }
 		if e := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE operation_id=$1", id).Scan(&raw); e != nil || json.Unmarshal([]byte(raw), &evidence) != nil || evidence.Changed != 1 || i < 3 && evidence.Retries != 0 || i == 3 && evidence.Retries != 2 {
@@ -255,6 +264,9 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 				t.Fatal(stats, e)
 			}
 			stat := stats[0]
+			if stat.Blocked < 1 || !slices.Contains(stat.Blockers, app.RetirementPlanInvalidCode) {
+				t.Fatalf("missing review failure: %+v", stat)
+			}
 			if stat.Predecessor != old || stat.Changed < 1 || stat.Exact < 1 || i < 3 && stat.AutomaticRetries != 0 || i == 3 && stat.AutomaticRetries != 2 || i == 0 && stat.PendingProjection != 0 || (i == 1 || i == 2) && stat.PendingProjection != 1 || i == 3 && stat.PendingProjection != 0 {
 				t.Fatalf("step %d: %+v", i, stat)
 			}
@@ -455,4 +467,30 @@ func checkResolutionRollback(t *testing.T, db *sql.DB, driver string, store inci
 
 type transferAck interface {
 	CommitTransferOutcome(ctx context.Context, claim domain.WorkClaim, commit domain.ContentCommit, resolved []domain.SourceOwner) error
+}
+
+// Exercise the host used by source status and the HTTP endpoint at each
+// interrupted publication boundary, before renewing the work lease.
+func verifyTransferInterfaces(t *testing.T, store incidentStore, content *hostMaintenanceContent, pages *app.RetirementPageService, fence app.ApplyCoordinator, owner domain.SourceOwner) {
+	t.Helper()
+	control, err := app.NewSourceRetirementCoordinator(app.SourceRetirementCoordinatorDependencies{Scope: testScope, Lifecycles: store, Provenance: content.Workspace, Pages: pages, Operations: store, Projection: content.Workspace, ApplyCoordinator: fence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &Host{retirementControl: control, retirementControls: map[domain.ScopeRef]*app.SourceRetirementCoordinator{testScope: control}}
+	service, err := app.NewOperatorService(testScope, app.OperatorReaders{Retirements: operatorRetirementReader{host: host}}, app.OperatorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := host.SourceRetirementStatus(t.Context(), owner)
+	if err != nil || len(cli.Transfers) != 1 {
+		t.Fatal(err, cli.Transfers)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/operator/v1/source-retirement?adapter="+string(owner.Adapter)+"&source_id="+string(owner.SourceID), nil)
+	w := httptest.NewRecorder()
+	server.NewOperatorHandler(service, func() bool { return true }).ServeHTTP(w, request)
+	var api domain.SourceRetirementStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &api); err != nil || w.Code != http.StatusOK || !reflect.DeepEqual(cli.Transfers, api.Transfers) {
+		t.Fatal(err, w.Code, api.Transfers, cli.Transfers)
+	}
 }

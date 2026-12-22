@@ -424,6 +424,12 @@ func (coordinator *SourceRetirementCoordinator) Status(ctx context.Context, owne
 		Discovery:   knowl.SourceRetirementDiscovery{Cursor: retirementCursorToken(state.ScanCursor), EOF: state.ScanComplete, RoundMatches: state.ScanRoundMatches},
 		BlockerCode: state.BlockerCode, ActivatedAt: state.ActivatedAt, RetiringAt: state.RetiringAt, DeletedAt: state.DeletedAt, UpdatedAt: state.UpdatedAt,
 	}
+	if reader, ok := coordinator.lifecycles.(TransferStatusReader); ok {
+		status.Transfers, err = reader.TransferStatus(nonNilContext(ctx), coordinator.scope, owner, true, coordinator.projection)
+		if err != nil {
+			return knowl.SourceRetirementStatus{}, err
+		}
+	}
 	if state.State == knowl.SourceLifecycleActive {
 		status.Readiness.Ready = state.Ready
 		return status, nil

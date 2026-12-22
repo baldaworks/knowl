@@ -110,10 +110,27 @@ func (host *Host) SourceStatus(ctx context.Context, id domain.SourceID) (domain.
 	if err := ctx.Err(); err != nil {
 		return domain.SourceStatus{}, err
 	}
-	if _, err := host.configuredSource(id); err != nil {
+	source, err := host.configuredSource(id)
+	if err != nil {
 		return domain.SourceStatus{SourceID: id}, err
 	}
-	return host.sourceState.SourceStatus(ctx, host.config.Scope, id)
+	scope := host.config.Scope
+	status, err := host.sourceState.SourceStatus(ctx, scope, id)
+	if err != nil && !errors.Is(err, app.ErrSourceNotFound) {
+		return status, err
+	}
+	transfers, readErr := host.sourceTransfers(ctx, scope, source.Type, id)
+	if readErr != nil {
+		return domain.SourceStatus{}, readErr
+	}
+	if len(transfers) == 0 {
+		return status, err
+	}
+	if err != nil || status.Type != source.Type {
+		status = domain.SourceStatus{Scope: scope, Type: source.Type, SourceID: id}
+	}
+	status.Transfers = transfers
+	return status, nil
 }
 
 // RetrySourceMaintenance previews or requeues selected terminal maintenance

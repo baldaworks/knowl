@@ -106,6 +106,9 @@ type SourceVersion = domain.SourceVersion
 // SyncCounts defines model for SyncCounts.
 type SyncCounts = domain.SyncCounts
 
+// TransferStatus Observed pages per binding with citation classifications and cumulative automatic requeues.
+type TransferStatus = domain.TransferStatus
+
 // Cursor defines model for Cursor.
 type Cursor = string
 

@@ -48,7 +48,7 @@ func (reader *operatorSourceReader) ListSources(ctx context.Context, scope domai
 		identities = identities[:options.Limit]
 	}
 	for _, identity := range identities {
-		status, err := operatorSourceStatus(ctx, state, scope, identity.ID)
+		status, err := operatorSourceStatus(ctx, state, scope, identity.ID, identity.Type)
 		if err != nil {
 			return result, err
 		}
@@ -87,7 +87,7 @@ func (reader *operatorSourceReader) Source(ctx context.Context, scope domain.Sco
 	if !exists {
 		return domain.OperatorSourceSummary{}, app.ErrSourceNotFound
 	}
-	status, err := operatorSourceStatus(ctx, state, scope, id)
+	status, err := operatorSourceStatus(ctx, state, scope, id, source.Type)
 	if err != nil {
 		return domain.OperatorSourceSummary{}, err
 	}
@@ -116,7 +116,7 @@ func operatorScopeSourcesLocked(host *Host, scope domain.ScopeRef) ([]domain.Sou
 	return nil, app.ErrOperatorWorkspaceUnavailable
 }
 
-func operatorSourceStatus(ctx context.Context, state app.SourceStateStore, scope domain.ScopeRef, id domain.SourceID) (*domain.OperatorSourceStatus, error) {
+func operatorSourceStatus(ctx context.Context, state app.SourceStateStore, scope domain.ScopeRef, id domain.SourceID, kind domain.SourceType) (*domain.OperatorSourceStatus, error) {
 	if state == nil {
 		return nil, app.ErrOperatorCapabilityUnavailable
 	}
@@ -130,5 +130,29 @@ func operatorSourceStatus(ctx context.Context, state app.SourceStateStore, scope
 	if status.Scope != scope || status.SourceID != id {
 		return nil, app.ErrOperatorWorkspaceUnavailable
 	}
+	// A reused ID may still have only the predecessor adapter's last run.
+	if status.Type != kind {
+		return nil, nil
+	}
 	return &domain.OperatorSourceStatus{Status: status.Status, Counts: status.Counts, LastAttemptAt: status.LastAttemptAt, LastSuccessfulAt: status.LastSuccessfulAt, UpdatedAt: status.UpdatedAt, MaintenanceCounts: status.Maintenance.Counts}, nil
+}
+
+func (reader *operatorSourceReader) SourceTransfers(ctx context.Context, scope domain.ScopeRef, src domain.OperatorSourceSummary) ([]domain.TransferStatus, error) {
+	return reader.host.sourceTransfers(ctx, scope, src.Type, src.ID)
+}
+
+func (host *Host) sourceTransfers(ctx context.Context, scope domain.ScopeRef, kind domain.SourceType, id domain.SourceID) ([]domain.TransferStatus, error) {
+	reader, ok := host.sourceState.(app.TransferStatusReader)
+	if !ok {
+		return nil, nil
+	}
+	owner, err := app.SourceOwnerFromType(kind, id)
+	if err != nil {
+		return nil, err
+	}
+	var projection app.RetirementProjectionReader
+	if host.content != nil {
+		projection = host.content
+	}
+	return reader.TransferStatus(ctx, scope, owner, false, projection)
 }

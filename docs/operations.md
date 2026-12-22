@@ -659,6 +659,37 @@ pauses work across restarts and keeps the predecessor protected. Restore the
 same declaration to resume after inventory verification. Existing results
 and historical evidence remain available.
 
+Inspect the successor with `knowl source status wiki` or
+`GET /operator/v1/sources/wiki`. For an existing predecessor use
+`knowl source status wiki --retirement-adapter wiki-filesystem` or
+`GET /operator/v1/source-retirement?adapter=wiki-filesystem&source_id=wiki`.
+The optional `transfers` array covers the selected scope, independently of
+document pagination. A pending declaration can appear on the successor
+before the first sync or before historical discovery creates an owner.
+
+Each entry identifies both adapters and source IDs. The phase progresses
+from `pending` through `transferring` and `retiring` to `completed`. A withdrawn
+active declaration shows `paused`. Only terminal lifecycle evidence confirms
+completion. `scan_complete` describes the current discovery round.
+
+- Add `queued` (including running work), `pending_projection`, `acknowledged`,
+  `blocked` and `unknown` for the observed pages of one binding. Shared pages
+  can occur in several bindings. Pending projection includes acknowledgement
+  after indexing. Pages retaining unresolved citations count as blocked once
+  acknowledged.
+- `exact`, `rename`, `changed` and `unresolved` classify original citation
+  occurrences once each, even before publication. `unclassified` counts
+  observed pages lacking a classification and overlaps the page totals.
+- `automatic_retries` counts effective automatic requeues over the binding
+  generation. If several predecessors contribute to a triggering commit,
+  the first matching adapter and ID in lexical order gets the credit.
+  Duplicate acknowledgements and manual retries contribute nothing.
+- Inspect `blockers` for retained references, failed reviews or missing
+  evidence. `transfer.evidence_unknown` can indicate older records predating
+  the summary. Keep the history intact and verify current sources before
+  taking action. To roll back the presentation, retain the additive database
+  column and use a client that ignores the optional summary.
+
 Discovery runs in bounded windows. A page shared by several predecessors
 gets one reservation per page revision and verified set of owners. An expired
 claim can be reclaimed. The worker transfers all eligible citations on a page in one edit.

@@ -318,7 +318,16 @@ func (service *OperatorService) Source(ctx context.Context, id knowl.SourceID, o
 	if err != nil {
 		return knowl.OperatorSourceDetail{}, err
 	}
-	return knowl.OperatorSourceDetail{Source: cloneOperatorSource(source), Documents: result}, nil
+	detail := knowl.OperatorSourceDetail{Source: cloneOperatorSource(source), Documents: result}
+	if reader, ok := service.readers.Sources.(interface {
+		SourceTransfers(ctx context.Context, scope knowl.ScopeRef, src knowl.OperatorSourceSummary) ([]knowl.TransferStatus, error)
+	}); ok {
+		detail.Transfers, err = reader.SourceTransfers(readCtx, service.scope, source)
+		if err != nil {
+			return knowl.OperatorSourceDetail{}, err
+		}
+	}
+	return detail, nil
 }
 
 // Operations reads durable summaries with normalized stored-association filters.
@@ -351,6 +360,10 @@ func (service *OperatorService) SourceRetirement(ctx context.Context, owner know
 	}
 	if status.Owner != owner {
 		return knowl.SourceRetirementStatus{}, ErrOperatorWorkspaceUnavailable
+	}
+	status.Transfers = slices.Clone(status.Transfers)
+	for i := range status.Transfers {
+		status.Transfers[i].Blockers = slices.Clone(status.Transfers[i].Blockers)
 	}
 	status.Readiness.Pending = slices.Clone(status.Readiness.Pending)
 	status.Diagnostics = slices.Clone(status.Diagnostics)
