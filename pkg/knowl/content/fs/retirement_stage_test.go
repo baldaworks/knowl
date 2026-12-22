@@ -80,6 +80,8 @@ func TestWorkspaceRetirementDeleteRequiresFreshAuthorizedCommitBoundary(t *testi
 
 func TestWorkspaceRetirementPublishesPagesGraduallyWhileOwnerRemainsRetiring(t *testing.T) {
 	workspace, firstPlan, lifecycle := retirementDeleteFixture(t)
+	const history = "\n## 2020-01-01\n* **Update**: Historical entry.\n"
+	writeCanonicalFixture(t, workspace, canonicalLogPath, []byte("# Log\n"+history))
 	oldRef := retirementPageSourceRef(t, workspace)
 	activeRef := acceptStructuredWorkspaceSource(t, workspace, "replacement", "current.md", "v1")
 	secondID := knowl.PageID("entities/two")
@@ -152,6 +154,29 @@ func TestWorkspaceRetirementPublishesPagesGraduallyWhileOwnerRemainsRetiring(t *
 	if err != nil || len(zero.Items) != 0 || !zero.EOF || !zero.Authoritative {
 		t.Fatalf("zero retiring provenance = %#v, %v", zero, err)
 	}
+	// A worker can lose its projection acknowledgement before the second
+	// page publishes. Replay must still authenticate the first publication.
+	if _, ok, err := workspace.RetirementCommitReceipt(t.Context(), firstStaged); err != nil || !ok {
+		t.Fatalf("receipt after second publication: committed=%v err=%v", ok, err)
+	}
+	log, err := os.ReadFile(filepath.Join(workspace.Root(), canonicalLogPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireConflict := func() {
+		t.Helper()
+		if _, ok, err := workspace.RetirementCommitReceipt(t.Context(), firstStaged); ok || !errors.Is(err, ErrPlanConflict) {
+			t.Fatalf("divergent receipt: committed=%v err=%v", ok, err)
+		}
+	}
+	writeCanonicalFixture(t, workspace, canonicalLogPath, []byte(strings.TrimSuffix(string(log), history)))
+	requireConflict()
+	tampered := strings.Replace(string(log), "Historical entry.", "Edited entry.", 1)
+	writeCanonicalFixture(t, workspace, canonicalLogPath, []byte(tampered))
+	requireConflict()
+	writeCanonicalFixture(t, workspace, canonicalLogPath, log)
+	writeCanonicalFixture(t, workspace, testIndexPath, rootBefore)
+	requireConflict()
 }
 
 func TestWorkspaceOrdinaryPlanCannotDeleteOrRelaxLineage(t *testing.T) {
