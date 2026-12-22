@@ -740,6 +740,13 @@ func checkPendingProtection(t *testing.T, h SourceLifecycleHarness) {
 	req.Desired[0].Supersedes = []knowl.SourceOwner{old, absent}
 	req.UpdatedAt = req.UpdatedAt.Add(time.Second)
 	pending := reconcileLifecycle(t, ctx, h.Store, req)
+	reader := h.OpenPeer(t).(app.TransferStatusReader)
+	if stats, e := reader.TransferStatus(ctx, scope, git, false, nil); e != nil || len(stats) != 2 || stats[0].Phase != "pending" || stats[1].Phase != "pending" || stats[0].Predecessor == stats[1].Predecessor || stats[0].ScanComplete {
+		t.Fatal(stats, e)
+	}
+	if stats, e := reader.TransferStatus(ctx, scope, old, false, nil); e != nil || len(stats) != 0 {
+		t.Fatal(stats, e)
+	}
 	if pending.Epoch != second.Epoch+1 || pending.Generation != second.Generation {
 		t.Fatal("binding-only change must advance epoch")
 	}

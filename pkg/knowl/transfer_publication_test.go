@@ -248,6 +248,17 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 		if e := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE operation_id=$1", id).Scan(&raw); e != nil || json.Unmarshal([]byte(raw), &evidence) != nil || evidence.Changed != 1 || i < 3 && evidence.Retries != 0 || i == 3 && evidence.Retries != 2 {
 			t.Fatal(e, raw)
 		}
+		reader := store.(app.TransferStatusReader)
+		for range 2 {
+			stats, e := reader.TransferStatus(ctx, testScope, old, true, content.Workspace)
+			if e != nil || len(stats) != 1 {
+				t.Fatal(stats, e)
+			}
+			stat := stats[0]
+			if stat.Predecessor != old || stat.Changed < 1 || stat.Exact < 1 || i < 3 && stat.AutomaticRetries != 0 || i == 3 && stat.AutomaticRetries != 2 || i == 0 && stat.PendingProjection != 0 || (i == 1 || i == 2) && stat.PendingProjection != 1 || i == 3 && stat.PendingProjection != 0 {
+				t.Fatalf("step %d: %+v", i, stat)
+			}
+		}
 		var receipts int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM knowl_transfer_resolutions WHERE scope=$1 AND operation_id=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, testScope, id, old.Adapter, old.SourceID).Scan(&receipts); err != nil || i < 3 && receipts != 0 || i == 3 && receipts != 1 {
 			t.Fatalf("receipts %d after step %d: %v", receipts, i, err)

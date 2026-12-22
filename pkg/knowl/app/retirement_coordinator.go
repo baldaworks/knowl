@@ -681,3 +681,8 @@ func provenanceBlocker(err error) string {
 	}
 	return ""
 }
+
+// TransferStatusReader selects an exact scoped owner in its specified role.
+type TransferStatusReader interface {
+	TransferStatus(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner, predecessor bool, projection RetirementProjectionReader) ([]knowl.TransferStatus, error)
+}

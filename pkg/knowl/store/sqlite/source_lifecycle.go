@@ -612,3 +612,7 @@ func (store *Store) PublishTransfer(ctx context.Context, claim knowl.WorkClaim, 
 func (store *Store) RecordCounts(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, counts []citation.Counts) error {
 	return supersession.GuardWrite(ctx, store.db, scanExecution, claim, versions, false, true, "", nil, counts)
 }
+
+func (store *Store) TransferStatus(ctx context.Context, scope knowl.ScopeRef, owner knowl.SourceOwner, predecessor bool, projection app.RetirementProjectionReader) ([]knowl.TransferStatus, error) {
+	return supersession.Status(ctx, store.db, scope, owner, predecessor, projection)
+}

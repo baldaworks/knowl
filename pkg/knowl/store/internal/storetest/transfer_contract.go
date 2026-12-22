@@ -53,6 +53,27 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	if err != nil {
 		t.Fatal(err)
 	}
+	summary := func(owner knowl.SourceOwner, phase string) knowl.TransferStatus {
+		t.Helper()
+		stats, e := h.OpenPeer(t).(app.TransferStatusReader).TransferStatus(ctx, scope, owner, true, workspace)
+		if e != nil || len(stats) != 1 || stats[0].Phase != phase || stats[0].Predecessor != owner {
+			t.Fatal(stats, e, phase)
+		}
+		return stats[0]
+	}
+	info := summary(first, "transferring")
+	reader := h.Store.(app.TransferStatusReader)
+	if all, e := reader.TransferStatus(ctx, scope, info.Successor, false, workspace); e != nil || len(all) != 2 {
+		t.Fatal(all, e)
+	}
+	if other, e := reader.TransferStatus(ctx, "other", info.Successor, false, workspace); e != nil || len(other) != 0 {
+		t.Fatal(other, e)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, e := reader.TransferStatus(cancelled, scope, first, true, workspace); !errors.Is(e, context.Canceled) {
+		t.Fatal(e)
+	}
 	interruptTransfers(t, h, workspace, []knowl.SourceOwner{first, second})
 	workspace.blocked = second
 	results, err := coordinator.Advance(ctx)
@@ -86,6 +107,9 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 		state := requireLifecycle(t, ctx, h.OpenPeer(t), scope, owner)
 		if state.ScanCursor != transferNext || state.ScanRoundMatches != 1 {
 			t.Fatalf("lost cursor: %+v", state)
+		}
+		if s := summary(owner, "transferring"); s.Queued != 1 || s.Unclassified != 1 {
+			t.Fatal(s)
 		}
 		rows, err := records.RetirementOperations(ctx, app.RetirementOperationReadRequest{Scope: scope, Owner: owner, RetirementGeneration: state.RetirementGeneration, Limit: 2})
 		if err != nil || len(rows.Items) != 1 {
@@ -225,6 +249,7 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	withdrawn[0].Supersedes = nil
 	at := document.UpdatedAt.Add(2 * time.Minute)
 	authority = reconcileLifecycle(t, ctx, h.Store, app.SourceLifecycleReconcileRequest{Scope: scope, Desired: withdrawn, ExpectedAuthorityEpoch: authority.Epoch, UpdatedAt: at})
+	summary(first, "paused")
 	if err := pages.CheckTransferClaim(ctx, paused); !errors.Is(err, app.ErrSourceLifecycleConflict) {
 		t.Fatalf("unverified reservation: %v", err)
 	}
@@ -279,10 +304,17 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 		if _, err := coordinator.AdvanceOwner(ctx, first); err != nil {
 			t.Fatal(err)
 		}
+		switch want {
+		case knowl.SourceLifecycleRetiring:
+			summary(first, "retiring")
+		case knowl.SourceLifecycleSuperseded:
+			summary(first, "transferring")
+		}
 		if got := requireLifecycle(t, ctx, h.OpenPeer(t), scope, first); got.State != want {
 			t.Fatalf("state: %v want %v", got.State, want)
 		}
 	}
+	summary(first, "completed")
 	terminal := requireLifecycle(t, ctx, h.Store, scope, first)
 	restored := append([]app.DesiredSourceOwner(nil), desired...)
 	restored[0].Supersedes = nil
