@@ -59,6 +59,11 @@ func TestTransferPlan(t *testing.T) {
 	if !slices.Equal(d.counts, []citation.Counts{{Exact: 1}, {Rename: 1}, {Unresolved: 1}}) {
 		t.Fatal(d.counts)
 	}
+	// Exact matches and unique renames require no configured model.
+	body, err := (&RetirementPlanner{}).reviewTransfer(t.Context(), d, knowl.SchemaDocument{})
+	if err != nil || body != d.doc.Body {
+		t.Fatalf("direct review: %v", err)
+	}
 	raw, err := d.render(d.doc.Body)
 	slices.Sort(want)
 	if err != nil || !slices.Equal(wiki.SourceRefs(string(raw)), want) || d.doc.Body != "Body  \n" || len(d.changed) != 0 {
