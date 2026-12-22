@@ -3,6 +3,7 @@ package supersession
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
@@ -15,12 +16,12 @@ import (
 // Fence checks the live stored lease (it may have been renewed). Only received
 // work can be retired without replaying a staged publication.
 func Fence(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.WorkClaim, versions []citation.Version, stale, sqlite bool) error {
-	return GuardWrite(ctx, db, scan, claim, versions, stale, sqlite, "", nil)
+	return GuardWrite(ctx, db, scan, claim, versions, stale, sqlite, "", nil, nil)
 }
 
 // GuardWrite holds the database writer fence through the canonical write. Staged work
 // can be settled only after the caller has ruled out a committed receipt.
-func GuardWrite(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.WorkClaim, versions []citation.Version, stale, sqlite bool, digest string, write func() error) error {
+func GuardWrite(ctx context.Context, db *sql.DB, scan readywork.Scan, claim knowl.WorkClaim, versions []citation.Version, stale, sqlite bool, digest string, write func() error, counts []citation.Counts) error {
 	d := claim.Descriptor
 	scope := d.Schema.Scope
 	if d.RetirementPage == nil || d.RetirementPage.Transfer == nil || strings.TrimSpace(claim.Lease.Token) == "" || app.ValidateGenericExecutionDescriptor(scope, d) != nil {
@@ -91,6 +92,25 @@ func GuardWrite(ctx context.Context, db *sql.DB, scan readywork.Scan, claim know
 	if stale {
 		if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle SET scan_cursor='',scan_round_matches=0,scan_complete=FALSE WHERE scope=$1 AND state IN ('superseded','retiring') AND EXISTS(SELECT 1 FROM knowl_retirement_operation_owners r WHERE r.scope=knowl_source_lifecycle.scope AND r.operation_id=$2 AND r.source_adapter=knowl_source_lifecycle.adapter AND r.source_id=knowl_source_lifecycle.source_id AND r.retirement_generation=knowl_source_lifecycle.retirement_generation)`, scope, d.OperationID); err != nil {
 			return err
+		}
+	}
+	if counts != nil {
+		if stale || len(counts) != len(versions) {
+			return app.ErrSourceLifecycleConflict
+		}
+		for i, c := range counts {
+			v := versions[i]
+			if c.Generation != v.BindingGeneration || c.Retries != 0 {
+				return app.ErrSourceLifecycleConflict
+			}
+			raw, _ := json.Marshal(c)
+			res, e := tx.ExecContext(ctx, `UPDATE knowl_retirement_operation_owners SET transfer_counts=$1 WHERE scope=$2 AND operation_id=$3 AND source_adapter=$4 AND source_id=$5`, string(raw), scope, d.OperationID, v.Predecessor.Adapter, v.Predecessor.SourceID)
+			if e != nil {
+				return e
+			}
+			if n, _ := res.RowsAffected(); n != 1 {
+				return app.ErrSourceLifecycleConflict
+			}
 		}
 	}
 	if !stale && write != nil {

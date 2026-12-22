@@ -3,6 +3,7 @@ package supersession
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
@@ -84,6 +85,7 @@ func Associate(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, d knowl.Ex
 		owners = page.Transfer.Owners
 	}
 	for _, owner := range owners {
+		var counts any
 		generation := page.RetirementGeneration
 		if page.Transfer != nil {
 			inv, err := verified(ctx, tx, scope, owner, false, scan)
@@ -93,12 +95,14 @@ func Associate(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, d knowl.Ex
 			if inv.Version.CurrentRun == "" {
 				return app.ErrSourceLifecycleConflict
 			}
+			raw, _ := json.Marshal(citation.Counts{Generation: inv.Version.BindingGeneration})
+			counts = string(raw)
 			if err := tx.QueryRowContext(ctx, `SELECT retirement_generation FROM knowl_source_lifecycle WHERE scope=$1 AND adapter=$2 AND source_id=$3`, scope, owner.Adapter, owner.SourceID).Scan(&generation); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO knowl_retirement_operation_owners(operation_id,scope,source_adapter,source_id,retirement_generation,page_id)
- VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(operation_id,source_adapter,source_id) DO NOTHING`, d.OperationID, scope, owner.Adapter, owner.SourceID, generation, page.PageID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO knowl_retirement_operation_owners(operation_id,scope,source_adapter,source_id,retirement_generation,page_id,transfer_counts)
+ VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(operation_id,source_adapter,source_id) DO NOTHING`, d.OperationID, scope, owner.Adapter, owner.SourceID, generation, page.PageID, counts); err != nil {
 			return err
 		}
 	}

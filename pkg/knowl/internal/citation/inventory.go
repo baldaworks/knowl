@@ -58,3 +58,9 @@ type Batch struct {
 	Version   Version
 	Decisions map[Occurrence]Decision
 }
+
+// Counts is replaced under the live claim, then credited at acknowledgement.
+type Counts struct {
+	Generation                                  uint64
+	Exact, Rename, Changed, Unresolved, Retries int
+}

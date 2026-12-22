@@ -14,6 +14,8 @@ import (
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
+const transferFailureClass = "test.transfer_failure"
+
 // Recreate the pre-ack state in the isolated incident database. Acquire a real
 // work lease for each delivery, so rejection cannot come from a spent token.
 func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen func() (incidentStore, error), published domain.WorkClaim, commit domain.ContentCommit, owner domain.SourceOwner, reservations []app.MaintenanceReservation) {
@@ -30,6 +32,16 @@ func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen f
 			t.Fatal("fixture row count", n, err)
 		}
 	}
+	assertCredits := func(want int) {
+		t.Helper()
+		var data string
+		var counts struct{ Retries int }
+		if err := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE scope=$1 AND operation_id=$2 AND source_adapter=$3 AND source_id=$4", testScope, published.Operation.ID, owner.Adapter, owner.SourceID).Scan(&data); err != nil || json.Unmarshal([]byte(data), &counts) != nil || counts.Retries != want {
+			t.Fatal("retry credits", counts.Retries, want, err)
+		}
+	}
+	// Expired concurrent deliveries have already been rejected.
+	assertCredits(2)
 	one, two := reservations[1].OperationID, reservations[2].OperationID
 	read := func(id domain.OperationID) (domain.OperationStatus, string, int) {
 		t.Helper()
@@ -63,6 +75,13 @@ func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen f
 		t.Fatal("consumed proof reused", s, m, n)
 	}
 
+	assertCredits(2)
+	manualOnly, err := store.RetrySourceMaintenance(ctx, app.SourceMaintenanceRetryRequest{Scope: testScope, SourceID: incidentSourceID, FailureClasses: []string{transferFailureClass}})
+	if err != nil || manualOnly.Requeued != 1 {
+		t.Fatal(manualOnly, err)
+	}
+	assertCredits(2)
+	exec("UPDATE knowl_operations SET manual_retry_count=0 WHERE operation_id=$1", one)
 	const priorPath = "wiki/concepts/direct.md"
 	ds, err := app.EncodeMaintenanceDiagnostics([]domain.MaintenanceDiagnostic{
 		{Path: priorPath, Code: app.SourceLifecycleUnownedCode, Target: incidentBlockedOwner},
@@ -125,6 +144,7 @@ func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen f
 	if s, m, n := read(two); s != domain.StatusReceived || m != both || n != 0 {
 		t.Fatal("lost second retry", s, m, n)
 	}
+	assertCredits(2 - n)
 	ready, err := store.ResumeReady(ctx, testScope, 20)
 	if err != nil || !slices.Contains(ready, one) || !slices.Contains(ready, two) || slices.Contains(ready, reservations[0].OperationID) {
 		t.Fatalf("ready after concurrent retry: %v %v", ready, err)

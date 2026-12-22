@@ -3,14 +3,19 @@ package knowl
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/baldaworks/knowl/internal/httpapi/server"
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	"github.com/baldaworks/knowl/pkg/knowl/internal/retirementcommit"
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -121,6 +126,10 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 		if _, err := blocked.RunToTerminal(ctx, mixedClaim); !errors.Is(err, wantErr) || readMixed() != before || reviewer.calls != i+1 {
 			t.Fatalf("mixed review %d: %v calls=%d", i, err, reviewer.calls)
 		}
+	}
+	failure := domain.Failure{Class: "retirement_plan", Reason: app.RetirementPlanInvalidCode, OperationID: string(mixed)}
+	if err := store.FailClaim(ctx, testScope, mixed, mixedClaim.Lease.Token, failure); err != nil {
+		t.Fatal(err)
 	}
 	staged := func(id domain.OperationID) domain.WorkClaim {
 		t.Helper()
@@ -242,6 +251,30 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 				t.Fatalf("retry step %d operation %d %v diagnostics %v error %v", i, j, op.Status, op.Diagnostics, readErr)
 			}
 		}
+		verifyTransferInterfaces(t, store, content, pages, fence, old)
+		var raw string
+		var evidence struct{ Changed, Retries int }
+		if e := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE operation_id=$1", id).Scan(&raw); e != nil || json.Unmarshal([]byte(raw), &evidence) != nil || evidence.Changed != 1 || i < 3 && evidence.Retries != 0 || i == 3 && evidence.Retries != 2 {
+			t.Fatal(e, raw)
+		}
+		reader := store.(app.TransferStatusReader)
+		for range 2 {
+			stats, e := reader.TransferStatus(ctx, testScope, old, true, content.Workspace)
+			if e != nil || len(stats) != 1 {
+				t.Fatal(stats, e)
+			}
+			stat := stats[0]
+			if stat.Blocked < 1 || !slices.Contains(stat.Blockers, app.RetirementPlanInvalidCode) {
+				t.Fatalf("missing review failure: %+v", stat)
+			}
+			queued := []int{2, 1, 1, 1}
+			pending := []int{0, 1, 1, 0}
+			ack := []int{1, 1, 1, 2}
+			retries := []int{0, 0, 0, 2}
+			if stat.Predecessor != old || stat.Changed != 4 || stat.Exact != 1 || stat.Rename != 0 || stat.Unresolved != 0 || stat.Blocked != 1 || stat.Unknown != 0 || stat.Unclassified != 0 || stat.Queued != queued[i] || stat.PendingProjection != pending[i] || stat.Acknowledged != ack[i] || stat.AutomaticRetries != retries[i] {
+				t.Fatalf("step %d: %+v", i, stat)
+			}
+		}
 		var receipts int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM knowl_transfer_resolutions WHERE scope=$1 AND operation_id=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, testScope, id, old.Adapter, old.SourceID).Scan(&receipts); err != nil || i < 3 && receipts != 0 || i == 3 && receipts != 1 {
 			t.Fatalf("receipts %d after step %d: %v", receipts, i, err)
@@ -293,6 +326,7 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 		t.Fatal(found, err)
 	}
 	checkRestartedRetry(t, db, store, reopen, reservations[2].OperationID)
+	checkHistoricalTransferStatus(t, db, reopen, old, direct, mixed, edited, paused)
 }
 
 func checkRestartedRetry(t *testing.T, db *sql.DB, store incidentStore, reopen func() (incidentStore, error), wantID domain.OperationID) {
@@ -318,7 +352,7 @@ func checkRestartedRetry(t *testing.T, db *sql.DB, store incidentStore, reopen f
 	readMarker(&before)
 	picked := make(chan struct{}, 1)
 	scheduler := newTestScheduler(t, restarted, runnerFunc(func(ctx context.Context, c domain.WorkClaim) (app.IngestResult, error) {
-		err := restarted.Fail(ctx, c.Operation.ID, domain.Failure{Class: "test.transfer_failure"})
+		err := restarted.Fail(ctx, c.Operation.ID, domain.Failure{Class: transferFailureClass})
 		if c.Operation.ID == wantID && err == nil {
 			picked <- struct{}{}
 		}
@@ -386,7 +420,7 @@ func checkRepeatedResolution(t *testing.T, db *sql.DB, store incidentStore, reop
 	if err := store.(app.OperationDiagnosticStore).SaveOperationDiagnostics(ctx, testScope, id, retry.Operation.WorkAttempt, ds); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Fail(ctx, id, domain.Failure{Class: "test.transfer_failure"}); err != nil {
+	if err := store.Fail(ctx, id, domain.Failure{Class: transferFailureClass}); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := reopen()
@@ -438,4 +472,113 @@ func checkResolutionRollback(t *testing.T, db *sql.DB, driver string, store inci
 
 type transferAck interface {
 	CommitTransferOutcome(ctx context.Context, claim domain.WorkClaim, commit domain.ContentCommit, resolved []domain.SourceOwner) error
+}
+
+// Exercise the host used by source status and the HTTP endpoint at each
+// interrupted publication boundary, before renewing the work lease.
+func verifyTransferInterfaces(t *testing.T, store incidentStore, content *hostMaintenanceContent, pages *app.RetirementPageService, fence app.ApplyCoordinator, owner domain.SourceOwner) {
+	t.Helper()
+	control, err := app.NewSourceRetirementCoordinator(app.SourceRetirementCoordinatorDependencies{Scope: testScope, Lifecycles: store, Provenance: content.Workspace, Pages: pages, Operations: store, Projection: content.Workspace, ApplyCoordinator: fence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := &Host{retirementControl: control, retirementControls: map[domain.ScopeRef]*app.SourceRetirementCoordinator{testScope: control}}
+	service, err := app.NewOperatorService(testScope, app.OperatorReaders{Retirements: operatorRetirementReader{host: host}}, app.OperatorOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli, err := host.SourceRetirementStatus(t.Context(), owner)
+	if err != nil || len(cli.Transfers) != 1 {
+		t.Fatal(err, cli.Transfers)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/operator/v1/source-retirement?adapter="+string(owner.Adapter)+"&source_id="+string(owner.SourceID), nil)
+	w := httptest.NewRecorder()
+	server.NewOperatorHandler(service, func() bool { return true }).ServeHTTP(w, request)
+	var api domain.SourceRetirementStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &api); err != nil || w.Code != http.StatusOK || !reflect.DeepEqual(cli.Transfers, api.Transfers) {
+		t.Fatal(err, w.Code, api.Transfers, cli.Transfers)
+	}
+}
+
+// Exercise durable snapshots after the scheduler and all writers have stopped.
+// Reuse the incident's committed rows to model pre-upgrade and retained evidence.
+func checkHistoricalTransferStatus(t *testing.T, db *sql.DB, reopen func() (incidentStore, error), owner domain.SourceOwner, direct, mixed, edited, paused domain.OperationID) {
+	t.Helper()
+	ctx := t.Context()
+	set := func(query string, args ...any) {
+		t.Helper()
+		res, err := db.ExecContext(ctx, query, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatal(n)
+		}
+	}
+	read := func() domain.TransferStatus {
+		t.Helper()
+		peer, err := reopen()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = peer.Close() }()
+		stats, err := peer.(app.TransferStatusReader).TransferStatus(ctx, testScope, owner, true, nil)
+		if err != nil || len(stats) != 1 {
+			t.Fatal(stats, err)
+		}
+		return stats[0]
+	}
+	initial := read()
+	if initial.Blocked != 1 || initial.Acknowledged != 2 || initial.Queued != 0 || initial.Changed != 3 || initial.Exact != 1 || initial.Unknown != 0 {
+		t.Fatal(initial)
+	}
+	// A missing legacy count cannot be interpreted as a completed page.
+	set("UPDATE knowl_retirement_operation_owners SET transfer_counts=NULL WHERE operation_id=$1", direct)
+	expected := initial
+	expected.Acknowledged--
+	expected.Unknown++
+	expected.Unclassified++
+	expected.Changed--
+	expected.Blockers = append([]string{"transfer.evidence_unknown"}, expected.Blockers...)
+	if got := read(); !reflect.DeepEqual(got, expected) {
+		t.Fatal(got, expected)
+	}
+	// Persist a partial publication with a rename and one retained citation.
+	var raw string
+	if err := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE operation_id=$1", mixed).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Generation         uint64
+		Rename, Unresolved int
+	}
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Rename, c.Unresolved = 1, 1
+	data, _ := json.Marshal(c)
+	set("UPDATE knowl_retirement_operation_owners SET transfer_counts=$1 WHERE operation_id=$2", string(data), direct)
+	expected.Unknown, expected.Unclassified = 0, 0
+	expected.Blocked++
+	expected.Rename, expected.Unresolved = 1, 1
+	expected.Blockers[0] = app.RetirementReferencesRemainCode
+	if got := read(); !reflect.DeepEqual(got, expected) {
+		t.Fatal(got, expected)
+	}
+	// Repeated attempts for this same page must not increase the inventory.
+	for _, id := range []domain.OperationID{edited, paused} {
+		set("UPDATE knowl_retirement_operation_owners SET page_id=(SELECT page_id FROM knowl_retirement_operation_owners WHERE operation_id=$1) WHERE operation_id=$2", direct, id)
+	}
+	if got := read(); !reflect.DeepEqual(got, expected) {
+		t.Fatal(got, expected)
+	}
+	set("UPDATE knowl_operations SET status='received',commit_generation='' WHERE operation_id=$1", edited)
+	expected.Queued++
+	expected.Blocked--
+	expected.Rename, expected.Unresolved = 0, 0
+	expected.Changed++
+	expected.Blockers = expected.Blockers[1:]
+	if got := read(); !reflect.DeepEqual(got, expected) {
+		t.Fatal(got, expected)
+	}
 }

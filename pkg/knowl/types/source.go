@@ -235,6 +235,7 @@ type DocumentState struct {
 
 // SourceStatus is a bounded, redacted status for one configured source.
 type SourceStatus struct {
+	Transfers           []TransferStatus        `json:"transfers,omitempty"`
 	Scope               ScopeRef                `json:"scope"`
 	SourceID            SourceID                `json:"source_id"`
 	Type                SourceType              `json:"type"`

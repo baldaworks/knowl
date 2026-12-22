@@ -580,6 +580,32 @@ components:
       description: Signed process-local cursor; restart invalidates it with cursor_invalid.
         Bound to endpoint, scope, filters, limit and canonical snapshot where applicable.
   schemas:
+    TransferStatus:
+      type: object
+      additionalProperties: false
+      description: Observed pages per binding with citation classifications and cumulative automatic requeues.
+      properties:
+        predecessor: {$ref: '#/components/schemas/SourceOwner'}
+        successor: {$ref: '#/components/schemas/SourceOwner'}
+        phase: {type: string, enum: [pending, transferring, paused, retiring, completed, unknown]}
+        scan_complete: {type: boolean}
+        queued: {type: integer, minimum: 0}
+        pending_projection: {type: integer, minimum: 0}
+        acknowledged: {type: integer, minimum: 0}
+        blocked: {type: integer, minimum: 0}
+        unknown: {type: integer, minimum: 0}
+        unclassified: {type: integer, minimum: 0}
+        exact: {type: integer, minimum: 0}
+        rename: {type: integer, minimum: 0}
+        changed: {type: integer, minimum: 0}
+        unresolved: {type: integer, minimum: 0}
+        automatic_retries: {type: integer, minimum: 0}
+        blockers: {type: array, items: {type: string}}
+      required: [predecessor, successor, phase, scan_complete, queued, pending_projection, acknowledged, blocked, unknown, unclassified, exact, rename, changed, unresolved, automatic_retries]
+      x-go-type: domain.TransferStatus
+      x-go-type-import:
+        path: github.com/baldaworks/knowl/pkg/knowl/types
+        name: domain
     SourceOwner:
       type: object
       additionalProperties: false
@@ -587,7 +613,7 @@ components:
       properties:
         adapter:
           type: string
-          enum: [wiki-filesystem, git]
+          enum: [wiki-filesystem, git, llms-txt]
         source_id:
           type: string
       required:
@@ -672,10 +698,13 @@ components:
       additionalProperties: false
       description: Typed gradual retirement status for one exact owner. Different pages may be reconciled at different times while state is retiring.
       properties:
+        transfers:
+          type: array
+          items: {$ref: '#/components/schemas/TransferStatus'}
         owner: {$ref: '#/components/schemas/SourceOwner'}
         state:
           type: string
-          enum: [active, retiring, deleted]
+          enum: [active, superseded, retiring, deleted]
         authority_generation: {type: string}
         authority_epoch: {type: integer, format: int64}
         activated_generation: {type: string}
@@ -1070,6 +1099,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        transfers:
+          type: array
+          items: {$ref: '#/components/schemas/TransferStatus'}
         source:
           $ref: '#/components/schemas/OperatorSourceSummary'
         documents:

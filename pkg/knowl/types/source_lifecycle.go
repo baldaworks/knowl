@@ -96,6 +96,7 @@ type SourceRetirementReadinessStatus struct {
 
 // SourceRetirementStatus is the typed operator view of one exact owner.
 type SourceRetirementStatus struct {
+	Transfers            []TransferStatus                `json:"transfers,omitempty"`
 	RecoveryProofDigest  string                          `json:"recovery_proof_digest,omitempty"`
 	Owner                SourceOwner                     `json:"owner"`
 	State                SourceLifecycleState            `json:"state"`
@@ -115,4 +116,24 @@ type SourceRetirementStatus struct {
 	RetiringAt           time.Time                       `json:"retiring_at,omitzero"`
 	DeletedAt            time.Time                       `json:"deleted_at,omitzero"`
 	UpdatedAt            time.Time                       `json:"updated_at"`
+}
+
+// TransferStatus partitions observed pages separately from classified citations.
+type TransferStatus struct {
+	Predecessor       SourceOwner `json:"predecessor"`
+	Successor         SourceOwner `json:"successor"`
+	Phase             string      `json:"phase"`
+	ScanComplete      bool        `json:"scan_complete"`
+	Queued            int         `json:"queued"`
+	PendingProjection int         `json:"pending_projection"`
+	Acknowledged      int         `json:"acknowledged"`
+	Blocked           int         `json:"blocked"`
+	Unknown           int         `json:"unknown"`
+	Unclassified      int         `json:"unclassified"`
+	Exact             int         `json:"exact"`
+	Rename            int         `json:"rename"`
+	Changed           int         `json:"changed"`
+	Unresolved        int         `json:"unresolved"`
+	AutomaticRetries  int         `json:"automatic_retries"`
+	Blockers          []string    `json:"blockers,omitempty"`
 }
