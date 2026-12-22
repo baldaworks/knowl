@@ -52,12 +52,24 @@ func (s *RetirementPageService) transferPlan(ctx context.Context, claim knowl.Wo
 	}
 	page := pages[0]
 	draft, err := planTransfer(ctx, s.lifecycles.(citation.Reader), s.content, scope, page, payload.Transfer.Owners)
-	if err != nil {
+	if draft == nil {
 		return empty, err
 	}
 	preimage := CanonicalPageProvenance{ID: page.ID, Digest: page.Digest, SourceRefs: page.SourceRefs}
 	if transferDescriptor(scope, preimage, draft.versions).RetirementGeneration != payload.RetirementGeneration {
 		return empty, ErrSourceLifecycleConflict
+	}
+	recorder, ok := s.lifecycles.(interface {
+		RecordCounts(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, counts []citation.Counts) error
+	})
+	if !ok {
+		return empty, ErrExecutionDescriptorUnavailable
+	}
+	if e := recorder.RecordCounts(ctx, claim, draft.versions, draft.counts); e != nil {
+		return empty, e
+	}
+	if err != nil {
+		return empty, err
 	}
 	v := draft.versions[0]
 	r := &knowl.RetirementPlanContext{Scope: scope, PageID: page.ID, PagePath: page.Path, PageDigest: page.Digest, AuthorityGeneration: v.AuthorityGeneration, AuthorityEpoch: v.AuthorityEpoch, TransferProof: draft.proof(payload.RetirementGeneration)}

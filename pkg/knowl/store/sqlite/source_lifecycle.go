@@ -606,5 +606,9 @@ func (store *Store) PublishTransfer(ctx context.Context, claim knowl.WorkClaim, 
 	if digest == "" || (!stale && write == nil) {
 		return app.ErrRetirementPlanInvalid
 	}
-	return supersession.GuardWrite(ctx, store.db, scanExecution, claim, versions, stale, true, digest, write)
+	return supersession.GuardWrite(ctx, store.db, scanExecution, claim, versions, stale, true, digest, write, nil)
+}
+
+func (store *Store) RecordCounts(ctx context.Context, claim knowl.WorkClaim, versions []citation.Version, counts []citation.Counts) error {
+	return supersession.GuardWrite(ctx, store.db, scanExecution, claim, versions, false, true, "", nil, counts)
 }

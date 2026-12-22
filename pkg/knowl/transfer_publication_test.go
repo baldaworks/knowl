@@ -3,6 +3,7 @@ package knowl
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -241,6 +242,11 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 			if readErr != nil || op.Status != expected || op.ManualRetryCount != 0 {
 				t.Fatalf("retry step %d operation %d %v diagnostics %v error %v", i, j, op.Status, op.Diagnostics, readErr)
 			}
+		}
+		var raw string
+		var evidence struct{ Changed, Retries int }
+		if e := db.QueryRowContext(ctx, "SELECT transfer_counts FROM knowl_retirement_operation_owners WHERE operation_id=$1", id).Scan(&raw); e != nil || json.Unmarshal([]byte(raw), &evidence) != nil || evidence.Changed != 1 || i < 3 && evidence.Retries != 0 || i == 3 && evidence.Retries != 2 {
+			t.Fatal(e, raw)
 		}
 		var receipts int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM knowl_transfer_resolutions WHERE scope=$1 AND operation_id=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, testScope, id, old.Adapter, old.SourceID).Scan(&receipts); err != nil || i < 3 && receipts != 0 || i == 3 && receipts != 1 {

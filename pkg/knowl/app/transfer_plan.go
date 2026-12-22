@@ -17,6 +17,7 @@ type transferDraft struct {
 	replacements map[string]knowl.AcceptedSource
 	changed      map[string]knowl.AcceptedSource
 	versions     []citation.Version
+	counts       []citation.Counts
 }
 
 func planTransfer(ctx context.Context, reader citation.Reader, content RetirementContentReader, scope knowl.ScopeRef, page knowl.PageSnapshot, owners []knowl.SourceOwner) (*transferDraft, error) {
@@ -55,20 +56,27 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 			return nil, ErrSourceLifecycleConflict
 		}
 		d.versions = append(d.versions, batch.Version)
+		counts := citation.Counts{Generation: batch.Version.BindingGeneration}
 		for _, key := range keys {
 			decision := batch.Decisions[key]
 			switch decision.Outcome {
 			case citation.Changed:
+				counts.Changed++
 				d.changed[key.Ref] = decision.Selected
-			case citation.Rename, citation.Exact:
+			case citation.Rename:
+				counts.Rename++
+			case citation.Exact:
+				counts.Exact++
 			default:
+				counts.Unresolved++
 				continue
 			}
 			d.replacements[key.Ref] = decision.Selected
 		}
+		d.counts = append(d.counts, counts)
 	}
 	if len(d.replacements) == 0 {
-		return nil, ErrRetirementEvidenceUnavailable
+		return d, ErrRetirementEvidenceUnavailable
 	}
 	fields := doc.Metadata.Extensions
 	if !meta.Legacy {

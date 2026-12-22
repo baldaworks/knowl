@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
@@ -113,6 +114,7 @@ func retryResolved(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, 
 		empty = nil
 	}
 	scope := commit.Snapshot.Scope
+	credits := map[string]int{}
 	var cursor knowl.OperationID
 	for {
 		rows, err := tx.QueryContext(ctx, query, scope, cursor)
@@ -138,16 +140,50 @@ func retryResolved(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, 
 			if key == "" || !c.current() {
 				continue
 			}
-			_, err := tx.ExecContext(ctx, `UPDATE knowl_operations SET status='received', consumed_resolution=$1, work_ready_at=$2, updated_at=$2,
+			result, err := tx.ExecContext(ctx, `UPDATE knowl_operations SET status='received', consumed_resolution=$1, work_ready_at=$2, updated_at=$2,
  plan_digest='', commit_generation='', maintenance_diagnostics='', failure_class='',failure_reason='',failure_diagnostics='',retry_attempt=0,
  lease_token='',work_lease_token='',lease_expires_at=$3,work_lease_expires_at=$3
  WHERE operation_id=$4 AND scope=$5 AND status='failed' AND failure_diagnostics=$6 AND consumed_resolution<>$1`+expired, key, now, empty, c.id, scope, c.encoded)
 			if err != nil {
 				return err
 			}
+			if n, _ := result.RowsAffected(); n == 1 {
+				ds, _ := app.DecodeMaintenanceDiagnostics(c.encoded)
+				first := ""
+				for _, d := range ds {
+					if matches[d].Operation == commit.OperationID && (first == "" || d.Target < first) {
+						first = d.Target
+					}
+				}
+				credits[first]++
+			}
 		}
 		if len(batch) < 128 {
-			return nil
+			return creditRetries(ctx, tx, commit, credits)
 		}
 	}
+}
+
+func creditRetries(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, credits map[string]int) error {
+	const where = ` WHERE scope=$1 AND operation_id=$2 AND source_adapter||':'||source_id=$3 AND transfer_counts IS NOT NULL`
+	for target, n := range credits {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT transfer_counts FROM knowl_retirement_operation_owners`+where, commit.Snapshot.Scope, commit.OperationID, target).Scan(&raw)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var counts citation.Counts
+		if err := json.Unmarshal([]byte(raw), &counts); err != nil {
+			return err
+		}
+		counts.Retries = n
+		data, _ := json.Marshal(counts)
+		if _, err := tx.ExecContext(ctx, `UPDATE knowl_retirement_operation_owners SET transfer_counts=$4`+where, commit.Snapshot.Scope, commit.OperationID, target, string(data)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

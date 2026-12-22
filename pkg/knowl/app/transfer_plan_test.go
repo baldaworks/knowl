@@ -56,6 +56,9 @@ func TestTransferPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Equal(d.counts, []citation.Counts{{Exact: 1}, {Rename: 1}, {Unresolved: 1}}) {
+		t.Fatal(d.counts)
+	}
 	raw, err := d.render(d.doc.Body)
 	slices.Sort(want)
 	if err != nil || !slices.Equal(wiki.SourceRefs(string(raw)), want) || d.doc.Body != "Body  \n" || len(d.changed) != 0 {
