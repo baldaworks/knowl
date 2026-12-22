@@ -127,6 +127,15 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 			t.Fatalf("mixed review %d: %v calls=%d", i, err, reviewer.calls)
 		}
 	}
+	hits, searchErr := store.Search(ctx, testScope, "Obsolete", app.DefaultReadLimits(), nil)
+	if searchErr != nil {
+		t.Fatal(searchErr)
+	}
+	for _, expected := range []domain.PageID{incidentPageID, pageID} {
+		if !slices.ContainsFunc(hits, func(hit domain.PageReference) bool { return hit.ID == expected }) {
+			t.Fatalf("missing searchable page %s", expected)
+		}
+	}
 	failure := domain.Failure{Class: "retirement_plan", Reason: app.RetirementPlanInvalidCode, OperationID: string(mixed)}
 	if err := store.FailClaim(ctx, testScope, mixed, mixedClaim.Lease.Token, failure); err != nil {
 		t.Fatal(err)

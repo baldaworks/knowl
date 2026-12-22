@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func checkTransfer(t *testing.T, h SourceLifecycleHarness, schema knowl.SchemaDo
 	t.Helper()
 	ctx := t.Context()
 	scope := schema.Scope
-	workspace := &transferWorkspace{schema: schema, items: []app.CanonicalPageProvenance{{ID: "shared", Digest: "page-digest", SourceRefs: []string{"b", "a"}, Owners: []knowl.SourceOwner{second, first, first}}}}
+	workspace := &transferWorkspace{schema: schema, items: []app.CanonicalPageProvenance{{ID: knowl.PageID(strings.Repeat("nested/", 60) + "shared"), Digest: "page-digest", SourceRefs: []string{"b", "a"}, Owners: []knowl.SourceOwner{second, first, first}}}}
 	ops := h.Store.(app.OperationStore)
 	records := h.Store.(app.RetirementOperationStore)
 	pages, err := app.NewRetirementPageService(workspace, ops, struct{ app.SearchIndex }{}, h.Store, struct{ app.RetirementCommitter }{}, nil, app.RetirementPageOptions{ApplyCoordinator: workspace})

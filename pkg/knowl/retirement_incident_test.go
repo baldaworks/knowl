@@ -83,8 +83,9 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	if oldRef != "wiki-filesystem:balda-docs/docs/architecture/index.md@"+incidentRevision {
 		t.Fatal(oldRef)
 	}
+	longID := domain.DocumentID(strings.Repeat("architecture/", 24) + "runtime-contribution-catalog.md")
 	docs := []domain.AcceptedSource{
-		incidentAccept(t, content, "git", "docs/architecture/runtime-contribution-catalog.md", "current-1", "Current Git runtime fact."),
+		incidentAccept(t, content, "git", longID, "current-1", "Current Git runtime fact."),
 		incidentAccept(t, content, "git", "docs/reference/plugins.md", "current-2", "Current Git plugin fact."),
 		incidentAccept(t, content, "git", "docs/reference/skills.md", "current-3", "Current Git skill fact."),
 	}
@@ -249,7 +250,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 			testTransferRecovery(t, dbPath, reservations, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
 			return
 		}
-		peer, err := sqlite.Open(ctx, dbPath)
+		peer, err := reopen()
 		if err != nil {
 			t.Fatal(err)
 		}
