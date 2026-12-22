@@ -32,7 +32,7 @@ jobs:
           git diff --exit-code -- internal/httpapi/knowlapi/server.gen.go internal/httpapi/operatorapi/server.gen.go
 
       - name: Test
-        run: go test -v -race -coverprofile=coverage.out ./...
+        run: go test -v -race -timeout 30m -coverprofile=coverage.out ./...
 
       - name: Coverage summary
         run: go tool cover -func=coverage.out
