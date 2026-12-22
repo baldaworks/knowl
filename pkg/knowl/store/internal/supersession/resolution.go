@@ -10,7 +10,11 @@ import (
 
 // Record runs only on the applying-to-committed transition. Require both
 // original operation membership and the exact projected revision.
-func Record(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, owners []knowl.SourceOwner) error {
+func Record(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, owners []knowl.SourceOwner, now any, postgres bool) error {
+	// Serialize independent page acknowledgements before reading prior receipts.
+	if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_lifecycle_authority SET epoch=epoch WHERE scope=$1`, commit.Snapshot.Scope); err != nil {
+		return err
+	}
 	for _, p := range commit.Snapshot.Pages {
 		if !slices.Contains(commit.Files, p.Path) || p.Digest == "" {
 			continue
@@ -28,5 +32,5 @@ func Record(ctx context.Context, tx *sql.Tx, commit knowl.ContentCommit, owners 
 			}
 		}
 	}
-	return nil
+	return retryResolved(ctx, tx, commit, now, postgres)
 }

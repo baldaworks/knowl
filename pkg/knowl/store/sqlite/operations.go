@@ -306,7 +306,7 @@ func (store *Store) commitOutcome(ctx context.Context, id knowl.OperationID, com
 			return invalidTransition(current.status, knowl.StatusCommitted)
 		}
 		if len(resolved) > 0 {
-			if err := supersession.Record(ctx, tx, commit, resolved); err != nil {
+			if err := supersession.Record(ctx, tx, commit, resolved, nowString(), false); err != nil {
 				return err
 			}
 		}

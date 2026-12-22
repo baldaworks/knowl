@@ -101,7 +101,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	slices.Sort(refs)
 	targets := []string{"concepts/runtime-contribution-catalog.md", "concepts/obsolete-filesystem.md"}
 	if mode == incidentPublishMode {
-		targets = append(targets, "concepts/edited.md", "concepts/paused.md")
+		targets = append(targets, "concepts/edited.md", "concepts/paused.md", "concepts/direct.md")
 	}
 	writeRootCatalogTargets(t, content, targets...)
 	schema, err := content.Schema(ctx, testScope)
@@ -244,7 +244,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 			t.Fatal(err)
 		}
 		if mode == incidentPublishMode {
-			testTransferRecovery(t, dbPath, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
+			testTransferRecovery(t, dbPath, reservations, content, store, committer, fence, legacyOwner, docs[1], desired, reopen)
 			return
 		}
 		peer, err := sqlite.Open(ctx, dbPath)
@@ -399,14 +399,27 @@ func incidentClaim(t *testing.T, store incidentStore, id domain.OperationID, tok
 type incidentMaintainer struct{ content *hostMaintenanceContent }
 
 func (m *incidentMaintainer) Plan(ctx context.Context, input domain.MaintenanceInput) (domain.ModelEditPlan, error) {
-	pages, err := m.content.ReadPages(ctx, testScope, []domain.PageID{incidentPageID}, app.DefaultReadLimits())
+	pageID := incidentPageID
+	if input.Source.Version.Version == "changed-version" || input.Source.Version.Version == "duplicate" {
+		pageID = "concepts/obsolete-filesystem"
+	}
+	pages, err := m.content.ReadPages(ctx, testScope, []domain.PageID{pageID}, app.DefaultReadLimits())
 	if err != nil || len(pages) != 1 {
 		return domain.ModelEditPlan{}, fmt.Errorf("incident page unavailable: %w", err)
 	}
 	refs := append(slices.Clone(pages[0].SourceRefs), app.SourceRefKey(input.Source))
 	slices.Sort(refs)
 	refs = slices.Compact(refs)
-	return domain.ModelEditPlan{SchemaDigest: input.Schema.Digest, SourceRefs: refs, Edits: []domain.FileEdit{{Path: incidentPagePath, ExpectedDigest: pages[0].Digest, Content: incidentMarkdown(incidentPageID, refs, incidentRetainedFacts)}}}, nil
+	plan := domain.ModelEditPlan{SchemaDigest: input.Schema.Digest, SourceRefs: refs, Edits: []domain.FileEdit{{Path: pages[0].Path, ExpectedDigest: pages[0].Digest, Content: incidentMarkdown(pageID, refs, incidentRetainedFacts)}}}
+	if input.Source.Version.Version == "duplicate" {
+		more, e := m.content.ReadPages(ctx, testScope, []domain.PageID{"concepts/direct"}, app.DefaultReadLimits())
+		if e != nil || len(more) != 1 {
+			return domain.ModelEditPlan{}, app.ErrRetirementPageStale
+		}
+		p := more[0]
+		plan.Edits = append(plan.Edits, domain.FileEdit{Path: p.Path, ExpectedDigest: p.Digest, Content: incidentMarkdown(p.ID, p.SourceRefs, incidentRetainedFacts)})
+	}
+	return plan, nil
 }
 func (m *incidentMaintainer) PlanRetirement(_ context.Context, input domain.RetirementInput) (domain.RetirementModelPlan, error) {
 	refs := make([]string, 0, len(input.Evidence))

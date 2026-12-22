@@ -56,7 +56,7 @@ func (i *interruptedIndex) Project(ctx context.Context, c domain.ContentCommit) 
 	}
 	return nil
 }
-func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
+func testTransferRecovery(t *testing.T, dbPath string, reservations []app.MaintenanceReservation, content *hostMaintenanceContent, store incidentStore, committer *hostRetirementCommitter, fence app.ApplyCoordinator, old domain.SourceOwner, want domain.AcceptedSource, desired []app.DesiredSourceOwner, reopen func() (incidentStore, error)) {
 	t.Helper()
 	ctx := t.Context()
 	ids, err := store.ResumeReady(ctx, testScope, 20)
@@ -64,7 +64,7 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 		t.Fatal(err)
 	}
 	const pageID = "concepts/obsolete-filesystem"
-	var id, mixed, edited, paused domain.OperationID
+	var id, mixed, edited, paused, direct domain.OperationID
 	for _, op := range ids {
 		d, e := store.Execution(ctx, testScope, op)
 		if e != nil {
@@ -72,6 +72,8 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 		}
 		if d.RetirementPage != nil && d.RetirementPage.Transfer != nil {
 			switch d.RetirementPage.PageID {
+			case "concepts/direct":
+				direct = op
 			case "concepts/edited":
 				edited = op
 			case "concepts/paused":
@@ -97,7 +99,7 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	index := &interruptedIndex{SearchIndex: store}
 	reviewer := &reviewIncident{incidentMaintainer: &incidentMaintainer{content: content}, want: want}
 	// A failed review alongside an exact match must leave the complete
@@ -132,6 +134,16 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 			t.Fatal(result.Operation.Status, err)
 		}
 		return claim
+	}
+	directService, err := app.NewRetirementPageService(content, store, store, store, committer, reviewer, app.RetirementPageOptions{ApplyCoordinator: fence})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, e := directService.RunToTerminal(ctx, incidentClaim(t, store, direct, "direct")); e != nil || result.Operation.Status != domain.StatusCommitted {
+		t.Fatal(e, result.Operation.Status)
+	}
+	if op, e := store.Operation(ctx, testScope, reservations[2].OperationID); e != nil || op.Status != domain.StatusFailed || len(op.Diagnostics) != 2 {
+		t.Fatal(e, op.Status, op.Diagnostics)
 	}
 	changedClaim := staged(edited)
 	path := filepath.Join(content.Root(), "wiki/concepts/edited.md")
@@ -217,6 +229,19 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 		blocked = pages
 		claim := incidentClaim(t, store, id, fmt.Sprintf("transfer-%d", i))
 		result, runErr := pages.RunToTerminal(ctx, claim)
+		if i == 2 {
+			checkResolutionRollback(t, db, driver, store, claim, *result.Commit, old)
+		}
+		for j, r := range reservations {
+			op, readErr := store.Operation(ctx, testScope, r.OperationID)
+			expected := domain.StatusFailed
+			if i == 3 && j > 0 {
+				expected = domain.StatusReceived
+			}
+			if readErr != nil || op.Status != expected || op.ManualRetryCount != 0 {
+				t.Fatalf("retry step %d operation %d %v diagnostics %v error %v", i, j, op.Status, op.Diagnostics, readErr)
+			}
+		}
 		var receipts int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM knowl_transfer_resolutions WHERE scope=$1 AND operation_id=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, testScope, id, old.Adapter, old.SourceID).Scan(&receipts); err != nil || i < 3 && receipts != 0 || i == 3 && receipts != 1 {
 			t.Fatalf("receipts %d after step %d: %v", receipts, i, err)
@@ -238,6 +263,9 @@ func testTransferRecovery(t *testing.T, dbPath string, content *hostMaintenanceC
 			}
 		} else if runErr != nil || result.Operation.Status != domain.StatusCommitted {
 			t.Fatal(runErr, result.Operation.Status)
+		}
+		if i == 3 {
+			checkRepeatedResolution(t, db, store, reopen, claim, *result.Commit, old, reservations[1].OperationID)
 		}
 		if i == 0 {
 			continue
@@ -291,4 +319,75 @@ func TestTransferKeepsClaimAcrossRenewal(t *testing.T) {
 	if err != nil || retry.IsZero() {
 		t.Fatal("recovery exhausted", err)
 	}
+}
+
+func checkRepeatedResolution(t *testing.T, db *sql.DB, store incidentStore, reopen func() (incidentStore, error), claim domain.WorkClaim, commit domain.ContentCommit, owner domain.SourceOwner, id domain.OperationID) {
+	t.Helper()
+	ctx := t.Context()
+	marker := func() string {
+		t.Helper()
+		var value string
+		if err := db.QueryRowContext(ctx, `SELECT consumed_resolution FROM knowl_operations WHERE operation_id=$1`, id).Scan(&value); err != nil || value == "" {
+			t.Fatal("missing marker", err)
+		}
+		return value
+	}
+	before := marker()
+	retry := incidentClaim(t, store, id, "retry")
+	ds := []domain.MaintenanceDiagnostic{{Path: "wiki/concepts/obsolete-filesystem.md", Target: "wiki-filesystem:balda-docs", Code: app.SourceLifecycleUnownedCode}}
+	if err := store.(app.OperationDiagnosticStore).SaveOperationDiagnostics(ctx, testScope, id, retry.Operation.WorkAttempt, ds); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Fail(ctx, id, domain.Failure{Class: "source"}); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := reopen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = peer.Close() }()
+	done := make(chan error, 2)
+	for _, worker := range []incidentStore{store, peer} {
+		go func() {
+			done <- worker.(transferAck).CommitTransferOutcome(ctx, claim, commit, []domain.SourceOwner{owner})
+		}()
+	}
+	for range 2 {
+		if err := <-done; !errors.Is(err, app.ErrWorkLeaseConflict) {
+			t.Fatalf("expired claim: %v", err)
+		}
+	}
+	op, err := store.Operation(ctx, testScope, id)
+	if err != nil || op.Status != domain.StatusFailed || marker() != before {
+		t.Fatal("repeated retry", op.Status, err)
+	}
+}
+
+// Inject a failure in the final acknowledgement after the retry writes.
+// The next restart must see neither receipts nor released maintenance work.
+func checkResolutionRollback(t *testing.T, db *sql.DB, driver string, store incidentStore, claim domain.WorkClaim, commit domain.ContentCommit, owner domain.SourceOwner) {
+	t.Helper()
+	ctx := t.Context()
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if driver == "sqlite" {
+		exec(`CREATE TRIGGER interrupt_ack BEFORE UPDATE OF status ON knowl_operations WHEN NEW.status='committed' BEGIN SELECT RAISE(ABORT,'interrupted'); END`)
+		defer exec(`DROP TRIGGER interrupt_ack`)
+	} else {
+		exec(`CREATE FUNCTION interrupt_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$`)
+		defer exec(`DROP FUNCTION interrupt_ack()`)
+		exec(`CREATE TRIGGER interrupt_ack BEFORE UPDATE OF status ON knowl_operations FOR EACH ROW WHEN (NEW.status='committed') EXECUTE FUNCTION interrupt_ack()`)
+		defer exec(`DROP TRIGGER interrupt_ack ON knowl_operations`)
+	}
+	if err := store.(transferAck).CommitTransferOutcome(ctx, claim, commit, []domain.SourceOwner{owner}); err == nil || errors.Is(err, app.ErrWorkLeaseConflict) {
+		t.Fatalf("missing rollback: %v", err)
+	}
+}
+
+type transferAck interface {
+	CommitTransferOutcome(ctx context.Context, claim domain.WorkClaim, commit domain.ContentCommit, resolved []domain.SourceOwner) error
 }
