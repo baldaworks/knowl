@@ -1,6 +1,7 @@
 package fs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -505,8 +506,20 @@ func contentCommit(operationID, generation string, files []string, diagnostics [
 	return knowl.ContentCommit{OperationID: operationID, Generation: generation, Files: append([]string(nil), files...), Diagnostics: append([]knowl.MaintenanceDiagnostic(nil), diagnostics...), CommittedAt: time.Now().UTC()}
 }
 
+func marshalLogEntry(manifest stageManifest, generation string) ([]byte, error) {
+	return json.Marshal(logEntry{OperationID: manifest.OperationID, Generation: generation, SchemaDigest: manifest.SchemaDigest, SourceRefs: append([]string(nil), manifest.SourceRefs...), Files: entryTargets(manifest.Entries)})
+}
+
+func logAudit(entry []byte) (string, error) {
+	auditJSON := strings.ReplaceAll(string(entry), "-", `\u002d`)
+	if len(auditJSON) > maxLogAuditBytes {
+		return "", fmt.Errorf("commit log audit exceeds bound: %w", ErrPlanConflict)
+	}
+	return "**Update**: Committed a Knowl operation. <!-- knowl:" + auditJSON + " -->", nil
+}
+
 func appendLogEntry(existing []byte, manifest stageManifest, generation string, maxBytes int) ([]byte, error) {
-	entry, err := json.Marshal(logEntry{OperationID: manifest.OperationID, Generation: generation, SchemaDigest: manifest.SchemaDigest, SourceRefs: append([]string(nil), manifest.SourceRefs...), Files: entryTargets(manifest.Entries)})
+	entry, err := marshalLogEntry(manifest, generation)
 	if err != nil {
 		return nil, fmt.Errorf("marshal commit log entry: %w", err)
 	}
@@ -526,11 +539,10 @@ func appendLogEntry(existing []byte, manifest stageManifest, generation string, 
 	if err != nil || date.Format(time.DateOnly) != manifest.LogDate {
 		return nil, fmt.Errorf("invalid staged log date: %w", ErrPlanConflict)
 	}
-	auditJSON := strings.ReplaceAll(string(entry), "-", `\u002d`)
-	if len(auditJSON) > maxLogAuditBytes {
-		return nil, fmt.Errorf("commit log audit exceeds bound: %w", ErrPlanConflict)
+	audit, err := logAudit(entry)
+	if err != nil {
+		return nil, err
 	}
-	audit := "**Update**: Committed a Knowl operation. <!-- knowl:" + auditJSON + " -->"
 	inserted := false
 	for index := range logDocument.Groups {
 		if logDocument.Groups[index].Date.Equal(date) {
@@ -652,6 +664,41 @@ func (workspace *Workspace) hierarchyCommitReplayed(manifest stageManifest, gene
 	return true, nil
 }
 
+// OKF prepends new entries within newest-first date groups. Reconstruct the
+// exact log at publication from the original title, date and unmodified suffix.
+// Never accept the presence of an audit marker alone as proof of publication.
+func (workspace *Workspace) retirementLogMatches(log []byte, manifest stageManifest, generation string) bool {
+	if digestBytes(log) == manifest.LogDigest {
+		return true
+	}
+	if manifest.LogDate == "" {
+		return false
+	}
+	if _, err := okf.ValidateLog("log.md", log, journalLimits(workspace.maxJournalBytes)); err != nil {
+		return false
+	}
+	entry, err := marshalLogEntry(manifest, generation)
+	if err != nil {
+		return false
+	}
+	audit, err := logAudit(entry)
+	if err != nil {
+		return false
+	}
+	start := bytes.Index(log, []byte("\n* "+audit+"\n"))
+	if start < 0 {
+		return false
+	}
+	date := bytes.LastIndex(log[:start], []byte("\n## "))
+	heading := []byte("\n## " + manifest.LogDate + "\n")
+	if date < 0 || !bytes.HasPrefix(log[date:], heading) {
+		return false
+	}
+	title, _, _ := bytes.Cut(log, []byte("\n"))
+	original := slices.Concat(title, []byte("\n"), heading, log[start+1:])
+	return digestBytes(original) == manifest.LogDigest
+}
+
 func (workspace *Workspace) retirementCommitReplayed(manifest stageManifest, generation string) (bool, error) {
 	if manifest.Retirement == nil {
 		return false, ErrPlanConflict
@@ -674,7 +721,7 @@ func (workspace *Workspace) retirementCommitReplayed(manifest stageManifest, gen
 		return false, fmt.Errorf("committed retirement content diverged: %w", ErrPlanConflict)
 	}
 	log, err := os.ReadFile(filepath.Join(workspace.root, canonicalLogPath))
-	if err != nil || digestBytes(log) != manifest.LogDigest {
+	if err != nil || !workspace.retirementLogMatches(log, manifest, generation) {
 		return false, fmt.Errorf("committed retirement log diverged: %w", ErrPlanConflict)
 	}
 	return true, nil
