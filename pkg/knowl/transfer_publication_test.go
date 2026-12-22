@@ -266,6 +266,7 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 		}
 		if i == 3 {
 			checkRepeatedResolution(t, db, store, reopen, claim, *result.Commit, old, reservations[1].OperationID)
+			checkLiveResolution(t, db, store, reopen, claim, *result.Commit, old, reservations)
 		}
 		if i == 0 {
 			continue
@@ -381,7 +382,7 @@ func checkRepeatedResolution(t *testing.T, db *sql.DB, store incidentStore, reop
 	}
 	before := marker()
 	retry := incidentClaim(t, store, id, "retry")
-	ds := []domain.MaintenanceDiagnostic{{Path: "wiki/concepts/obsolete-filesystem.md", Target: "wiki-filesystem:balda-docs", Code: app.SourceLifecycleUnownedCode}}
+	ds := []domain.MaintenanceDiagnostic{{Path: incidentObsoletePath, Target: incidentBlockedOwner, Code: app.SourceLifecycleUnownedCode}}
 	if err := store.(app.OperationDiagnosticStore).SaveOperationDiagnostics(ctx, testScope, id, retry.Operation.WorkAttempt, ds); err != nil {
 		t.Fatal(err)
 	}
