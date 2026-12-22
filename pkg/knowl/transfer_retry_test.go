@@ -14,6 +14,8 @@ import (
 	domain "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
+const transferFailureClass = "test.transfer_failure"
+
 // Recreate the pre-ack state in the isolated incident database. Acquire a real
 // work lease for each delivery, so rejection cannot come from a spent token.
 func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen func() (incidentStore, error), published domain.WorkClaim, commit domain.ContentCommit, owner domain.SourceOwner, reservations []app.MaintenanceReservation) {
@@ -74,7 +76,7 @@ func checkLiveResolution(t *testing.T, db *sql.DB, store incidentStore, reopen f
 	}
 
 	assertCredits(2)
-	manualOnly, err := store.RetrySourceMaintenance(ctx, app.SourceMaintenanceRetryRequest{Scope: testScope, SourceID: incidentSourceID, FailureClasses: []string{"test.transfer_failure"}})
+	manualOnly, err := store.RetrySourceMaintenance(ctx, app.SourceMaintenanceRetryRequest{Scope: testScope, SourceID: incidentSourceID, FailureClasses: []string{transferFailureClass}})
 	if err != nil || manualOnly.Requeued != 1 {
 		t.Fatal(manualOnly, err)
 	}

@@ -352,7 +352,7 @@ func checkRestartedRetry(t *testing.T, db *sql.DB, store incidentStore, reopen f
 	readMarker(&before)
 	picked := make(chan struct{}, 1)
 	scheduler := newTestScheduler(t, restarted, runnerFunc(func(ctx context.Context, c domain.WorkClaim) (app.IngestResult, error) {
-		err := restarted.Fail(ctx, c.Operation.ID, domain.Failure{Class: "test.transfer_failure"})
+		err := restarted.Fail(ctx, c.Operation.ID, domain.Failure{Class: transferFailureClass})
 		if c.Operation.ID == wantID && err == nil {
 			picked <- struct{}{}
 		}
@@ -420,7 +420,7 @@ func checkRepeatedResolution(t *testing.T, db *sql.DB, store incidentStore, reop
 	if err := store.(app.OperationDiagnosticStore).SaveOperationDiagnostics(ctx, testScope, id, retry.Operation.WorkAttempt, ds); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Fail(ctx, id, domain.Failure{Class: "test.transfer_failure"}); err != nil {
+	if err := store.Fail(ctx, id, domain.Failure{Class: transferFailureClass}); err != nil {
 		t.Fatal(err)
 	}
 	peer, err := reopen()
