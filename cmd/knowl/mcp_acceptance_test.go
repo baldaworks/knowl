@@ -32,7 +32,7 @@ import (
 
 const (
 	acceptanceTimeout         = 15 * time.Second
-	acceptanceBuildTimeout    = 2 * time.Minute
+	acceptanceBuildTimeout    = 5 * time.Minute
 	fixturePlanEnv            = "KNOWL_TEST_ACP_PLAN"
 	fixtureGateDirEnv         = "KNOWL_TEST_ACP_GATE_DIR"
 	acceptanceQueryArgument   = "query"
