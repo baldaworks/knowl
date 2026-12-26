@@ -28,6 +28,16 @@ func NormalizeSupersedes(desired []DesiredSourceOwner) error {
 			return strings.Compare(string(a.SourceID), string(b.SourceID))
 		})
 		desired[i].Supersedes = slices.Compact(predecessors)
+		if len(item.DocumentRenames) > 0 && len(desired[i].Supersedes) != 1 {
+			return ErrSourceLifecycleInvalid
+		}
+		seen := map[knowl.DocumentID]bool{}
+		for _, pair := range item.DocumentRenames {
+			if seen[pair.From] || pair.From == pair.To || strings.TrimSpace(string(pair.From)) == "" || strings.TrimSpace(string(pair.To)) == "" {
+				return ErrSourceLifecycleInvalid
+			}
+			seen[pair.From] = true
+		}
 	}
 	// Only desired owners can continue a chain. More hops imply a cycle.
 	for _, item := range desired {

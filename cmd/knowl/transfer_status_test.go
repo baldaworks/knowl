@@ -159,7 +159,7 @@ func checkReadOnlyTransfers(t *testing.T, host *knowl.Host, cfg knowl.Config) {
 	t.Helper()
 	ctx := t.Context()
 	defer func() { _ = host.Stop(ctx) }()
-	driver, path := "sqlite", cfg.StorePath
+	driver, path := defaultStore, cfg.StorePath
 	if cfg.PostgresDSN != "" {
 		driver, path = "pgx", cfg.PostgresDSN
 	}
@@ -168,6 +168,13 @@ func checkReadOnlyTransfers(t *testing.T, host *knowl.Host, cfg knowl.Config) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
+	if driver == defaultStore {
+		// The host may still hold its startup transaction on another connection.
+		db.SetMaxOpenConns(1)
+		if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout=5000"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, statement := range []string{
 		`INSERT INTO knowl_source_supersession(scope,predecessor_adapter,predecessor_id,successor_adapter,successor_id,phase,generation)
  SELECT 'foreign',predecessor_adapter,'foreign-canary',successor_adapter,successor_id,phase,generation FROM knowl_source_supersession WHERE predecessor_id='engineering'`,

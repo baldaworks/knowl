@@ -54,7 +54,7 @@ func PublishTransferStage(ctx context.Context, reader SourceLifecycleReader, con
 			if err != nil {
 				return err
 			}
-			if !slices.Equal(versions, draft.versions) || r.TransferProof != draft.proof(actual.RetirementGeneration) || p.Digest != r.PageDigest {
+			if !slices.Equal(r.TransferRefs, draft.refs) || !slices.Equal(versions, draft.versions) || r.TransferProof != draft.proof(actual.RetirementGeneration) || p.Digest != r.PageDigest {
 				return ErrSourceLifecycleConflict
 			}
 		}

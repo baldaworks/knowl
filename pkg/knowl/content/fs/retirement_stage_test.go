@@ -709,3 +709,25 @@ func TestTransferDisallowsDeleteAndAllowsRetainedCitation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTransferRefreshesOnlyPlannedSuccessorRefs(t *testing.T) {
+	workspace, plan, _ := retirementDeleteFixture(t)
+	old := acceptStructuredWorkspaceSource(t, workspace, "active", "current.md", "v1")
+	next := acceptStructuredWorkspaceSource(t, workspace, "active", "current.md", "v2")
+	before := validWorkspacePageRefs(testPageOneID, "One", []string{retirementPageSourceRef(t, workspace), old}, "mixed")
+	if err := os.WriteFile(filepath.Join(workspace.Root(), testPageOnePath), before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan.Retirement.PageDigest = digestBytes(before)
+	plan.Retirement.TransferProof = plan.Retirement.PageDigest
+	plan.Retirement.TransferRefs = []string{old}
+	plan.SourceRefs = []string{next}
+	plan.Edits = []knowl.FileEdit{{Action: knowl.SourceMutationWrite, Path: testPageOnePath, ExpectedDigest: plan.Retirement.PageDigest, Content: validWorkspacePage(testPageOneID, "One", next, "updated")}}
+	if _, err := workspace.StagePlan(t.Context(), plan); !errors.Is(err, ErrContentInvalid) {
+		t.Fatal(err)
+	}
+	plan.Retirement.TransferRefs = []string{next}
+	if _, err := workspace.StagePlan(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+}

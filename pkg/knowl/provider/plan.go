@@ -223,16 +223,11 @@ func planEventText(event *session.Event) string {
 	return strings.TrimSpace(text.String())
 }
 
-// ReviewTransfer accepts only the replacement text for the requested span.
+// ReviewTransfer accepts one complete Markdown body.
 func (maintainer *RuntimeMaintainer) ReviewTransfer(ctx context.Context, in app.TransferReview) (string, error) {
-	refs := []string{in.Evidence.SourceRef}
-	if len(in.Revisions) > 0 {
-		refs = nil
-		for _, rev := range in.Revisions {
-			if !slices.Contains(refs, rev.SourceRef) {
-				refs = append(refs, rev.SourceRef)
-			}
-		}
+	refs := make([]string, len(in.Evidence))
+	for i, item := range in.Evidence {
+		refs[i] = item.SourceRef
 	}
 	envelope, err := json.Marshal(map[string]any{"operation": "source_transfer", "required_schema_digest": in.SchemaDigest, "input": in, "allowed_source_refs": refs})
 	if err != nil || sourceWrappedBytes(len(envelope)) > min(in.MaxBytes, maintainer.maxInput) {

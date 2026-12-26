@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/baldaworks/knowl/pkg/knowl/okf"
 	knowl "github.com/baldaworks/knowl/pkg/knowl/types"
 )
 
@@ -18,68 +17,37 @@ func (r transferReviewerStub) ReviewTransfer(_ context.Context, in TransferRevie
 	return r.review(in)
 }
 func TestReviewTransfer(t *testing.T) {
-	const currentText, previousText = "updated", "previous"
-	s := knowl.AcceptedSource{Source: knowl.SourceRef{Adapter: "git", ID: "repo/doc"}, Version: knowl.SourceVersion{Version: "new", Digest: digestHierarchyBytes([]byte(currentText))}, MediaType: "text/markdown; charset=UTF-8"}
+	const currentText = "updated"
+	s := knowl.AcceptedSource{Source: knowl.SourceRef{Adapter: "git", ID: "repo/doc"}, Version: knowl.SourceVersion{Version: "new", Digest: digestHierarchyBytes([]byte(currentText))}, MediaType: "text/markdown"}
 	key := SourceRefKey(s)
-	f := &citationFixture{raw: map[string]string{key: currentText}}
-	const old = "filesystem:files/doc@old"
-	d := &transferDraft{page: knowl.PageSnapshot{Path: "wiki/p.md", SourceRefs: []string{old, "unrelated-source"}}, doc: okf.Document{Body: "Claim [" + old + "]\nOther\n"}, changed: map[string]knowl.AcceptedSource{old: s}}
+	other := s
+	other.Source.ID = "repo/other"
+	otherKey := SourceRefKey(other)
+	f := &citationFixture{manifests: map[string]knowl.AcceptedSource{key: s, otherKey: other}, raw: map[string]string{key: currentText, otherKey: currentText}}
+	const original = "# Title\n\nOld `Root` [old-ref]\nOther"
+	const updated = "# Title\n\nNew `Device Root`\n\n- Other"
+	changes := map[string]knowl.AcceptedSource{"old-ref": s}
+	d := &transferDraft{page: knowl.PageSnapshot{Path: "wiki/p.md", Content: original}, refs: []string{key, otherKey}, changed: changes, replacements: changes}
 	p := RetirementPlanner{content: f, readLimits: DefaultReadLimits(), planLimits: DefaultPlanLimits(), requestBudget: knowl.MaintenanceRequestBudget{MaxBytes: 1 << 20}}
-	for _, out := range []string{"Updated", "", "fake [ref]", "new\nOther", "---\nsource_refs: x"} {
+	schema := knowl.SchemaDocument{Content: []byte("policy")}
+	for _, out := range []string{updated, "", original, "---\ntitle: spoof\n---\nbody"} {
 		p.maintainer = transferReviewerStub{review: func(in TransferReview) (string, error) {
-			if in.Original != "Claim" || in.Evidence.Text != currentText || in.Evidence.Source != s {
+			if in.Original != original || in.Schema != "policy" || len(in.Evidence) != 2 || in.Evidence[0].Source != s || in.Evidence[1].Source != other {
 				t.Fatal(in)
 			}
 			return out, nil
 		}}
-		got, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{})
-		if out == "Updated" {
-			if err != nil || got != "Updated ["+key+"]\nOther\n" {
+		got, err := p.reviewTransfer(t.Context(), d, schema)
+		if out == updated {
+			if err != nil || got != out {
 				t.Fatal(got, err)
 			}
 		} else if !errors.Is(err, ErrRetirementPlanInvalid) {
 			t.Fatal(err)
 		}
 	}
-	for _, bad := range []string{"<pre>\nClaim [" + old + "]\n</pre>", "Claim [" + old + "]\n=====", "# Heading [" + old + "]", "```\nClaim [" + old + "]\n```", "    code [" + old + "]"} {
-		d.doc.Body = bad
-		p.maintainer = transferReviewerStub{review: func(TransferReview) (string, error) { t.Fatal("reviewed structural markup"); return "", nil }}
-		if _, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{}); !errors.Is(err, ErrRetirementPlanInvalid) {
-			t.Fatal(err)
-		}
-	}
-	d.doc.Body = "# Title\n\nPrevious claim. Unrelated text.\n"
-	prior := s
-	prior.Version.Version = previousText
-	prior.Version.Digest = digestHierarchyBytes([]byte(previousText))
-	f.raw[SourceRefKey(prior)] = previousText
-	d.originals = map[string]knowl.AcceptedSource{old: prior}
-	for _, tc := range []struct{ answer, want string }{
-		{"KEEP", d.doc.Body},
-		{`[{"before":"Previous claim","after":"Current claim"}]`, "# Title\n\nCurrent claim. Unrelated text.\n"},
-		{"", ""}, {"Rewrite everything", ""},
-		{`[{"before":"Title","after":"New"}]`, ""},
-		{`[{"before":"Previous claim","after":"[link]"}]`, ""},
-		{`[{"before":"Previous","after":"Current"},{"before":"Previous claim","after":"Another"}]`, ""},
-	} {
-		p.maintainer = transferReviewerStub{review: func(in TransferReview) (string, error) {
-			if in.Original != d.doc.Body || len(in.Revisions) != 1 || in.Revisions[0] != (TransferRevision{SourceRef: key, Previous: previousText, Current: currentText}) {
-				t.Fatal(in)
-			}
-			return tc.answer, nil
-		}}
-		got, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{})
-		if got != tc.want || tc.want == "" && !errors.Is(err, ErrRetirementPlanInvalid) || tc.want != "" && err != nil {
-			t.Fatal(tc.answer, got, err)
-		}
-	}
-	for _, body := range []string{"Claim. Another Claim.", "    Claim", "[Claim](page)", "`Claim`"} {
-		if _, err := applyMixedReview(body, `[{"before":"Claim","after":"Updated"}]`, 1024); !errors.Is(err, ErrRetirementPlanInvalid) {
-			t.Fatal(body, err)
-		}
-	}
-	f.raw[SourceRefKey(prior)] = "unexpected prior content"
-	if _, err := p.reviewTransfer(t.Context(), d, knowl.SchemaDocument{}); !errors.Is(err, ErrRetirementEvidenceUnavailable) {
+	f.raw[otherKey] = "corrupt"
+	if _, err := p.reviewTransfer(t.Context(), d, schema); !errors.Is(err, ErrRetirementEvidenceUnavailable) {
 		t.Fatal(err)
 	}
 }

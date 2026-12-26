@@ -52,9 +52,10 @@ type SourceLifecycleStore interface {
 
 // DesiredSourceOwner binds one desired exact owner to its normalized config digest.
 type DesiredSourceOwner struct {
-	Supersedes   []knowl.SourceOwner `json:"supersedes,omitempty"`
-	Owner        knowl.SourceOwner   `json:"owner"`
-	ConfigDigest string              `json:"config_digest"`
+	DocumentRenames []knowl.DocumentRename `json:"document_renames,omitempty"`
+	Supersedes      []knowl.SourceOwner    `json:"supersedes,omitempty"`
+	Owner           knowl.SourceOwner      `json:"owner"`
+	ConfigDigest    string                 `json:"config_digest"`
 }
 
 // SourceLifecycleReconcileRequest is one bounded desired-source inventory generation.

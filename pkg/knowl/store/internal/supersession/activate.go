@@ -139,7 +139,8 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
 	var expected int64
 	var sourceType knowl.SourceType
 	v := citation.Version{Scope: scope, Predecessor: old}
-	const current = `SELECT l.adapter,l.source_id,r.run_id,r.added+r.updated+r.unchanged,s.source_type,
+	var renames string
+	const current = `SELECT b.document_renames,l.adapter,l.source_id,r.run_id,r.added+r.updated+r.unchanged,s.source_type,
  b.generation,COALESCE(b.accepted_run_id,''),l.authority_epoch,l.authority_generation,l.config_digest,r.content_generation,r.candidate_digest,r.checkpoint
  FROM knowl_source_supersession b JOIN knowl_source_lifecycle l ON l.scope=b.scope AND l.adapter=b.successor_adapter AND l.source_id=b.successor_id
  JOIN knowl_sources s ON s.scope=l.scope AND s.source_id=l.source_id AND s.config_digest=l.config_digest
@@ -159,7 +160,7 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
 	if activating {
 		query = current + pending
 	}
-	err := tx.QueryRowContext(ctx, query, scope, old.Adapter, old.SourceID).Scan(&v.Successor.Adapter, &v.Successor.SourceID, &v.CurrentRun, &expected, &sourceType, &v.BindingGeneration, &v.AcceptedRun, &v.AuthorityEpoch, &v.AuthorityGeneration, &v.ConfigDigest, &v.ContentGeneration, &v.CandidateDigest, &v.Checkpoint)
+	err := tx.QueryRowContext(ctx, query, scope, old.Adapter, old.SourceID).Scan(&renames, &v.Successor.Adapter, &v.Successor.SourceID, &v.CurrentRun, &expected, &sourceType, &v.BindingGeneration, &v.AcceptedRun, &v.AuthorityEpoch, &v.AuthorityGeneration, &v.ConfigDigest, &v.ContentGeneration, &v.CandidateDigest, &v.Checkpoint)
 	if errors.Is(err, sql.ErrNoRows) {
 		return citation.Inventory{}, nil
 	}
@@ -171,6 +172,9 @@ func verified(ctx context.Context, tx *sql.Tx, scope knowl.ScopeRef, old knowl.S
 		return citation.Inventory{}, nil
 	}
 	result := citation.Inventory{Version: v}
+	if err := json.Unmarshal([]byte(renames), &result.Renames); err != nil {
+		return citation.Inventory{}, err
+	}
 	var heads *[]knowl.AcceptedSource
 	if !activating {
 		heads = &result.Heads

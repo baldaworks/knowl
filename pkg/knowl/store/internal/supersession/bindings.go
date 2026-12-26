@@ -4,6 +4,7 @@ package supersession
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"maps"
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
@@ -15,21 +16,23 @@ type bindings map[knowl.SourceOwner]knowl.SourceOwner
 // Reconcile runs under the authority lock. An epoch mismatch rolls back changes
 // in the caller, including any binding-only changes made here.
 func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRequest, epoch uint64) (bindings, bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT predecessor_adapter, predecessor_id, successor_adapter, successor_id, phase, paused FROM knowl_source_supersession WHERE scope=$1`, r.Scope)
+	rows, err := tx.QueryContext(ctx, `SELECT predecessor_adapter, predecessor_id, successor_adapter, successor_id, phase, paused,document_renames FROM knowl_source_supersession WHERE scope=$1`, r.Scope)
 	if err != nil {
 		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 	current := bindings{}
 	activated := bindings{}
+	stored := map[knowl.SourceOwner]string{}
 	paused := map[knowl.SourceOwner]bool{}
 	for rows.Next() {
 		var old, next knowl.SourceOwner
-		var phase string
+		var phase, raw string
 		var stopped bool
-		if err := rows.Scan(&old.Adapter, &old.SourceID, &next.Adapter, &next.SourceID, &phase, &stopped); err != nil {
+		if err := rows.Scan(&old.Adapter, &old.SourceID, &next.Adapter, &next.SourceID, &phase, &stopped, &raw); err != nil {
 			return nil, false, err
 		}
+		stored[old] = raw
 		current[old] = next
 		if phase == "superseded" {
 			activated[old] = next
@@ -40,9 +43,16 @@ func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRe
 		return nil, false, err
 	}
 	desired := bindings{}
+	renames := map[knowl.SourceOwner]string{}
 	for _, item := range r.Desired {
 		for _, old := range item.Supersedes {
 			desired[old] = item.Owner
+			pairs := map[knowl.DocumentID]knowl.DocumentID{}
+			for _, pair := range item.DocumentRenames {
+				pairs[pair.From] = pair.To
+			}
+			raw, _ := json.Marshal(pairs)
+			renames[old] = string(raw)
 		}
 	}
 	// A removed declaration pauses an activated transfer without exposing it to ordinary retirement.
@@ -55,8 +65,11 @@ func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRe
 			changes[old] = !present
 		}
 		desired[old] = next
+		if renames[old] == "" {
+			renames[old] = stored[old]
+		}
 	}
-	if len(changes) == 0 && maps.Equal(current, desired) {
+	if len(changes) == 0 && maps.Equal(current, desired) && maps.Equal(stored, renames) {
 		return activated, false, nil
 	}
 	if r.ExpectedAuthorityEpoch != epoch {
@@ -77,11 +90,16 @@ func Reconcile(ctx context.Context, tx *sql.Tx, r app.SourceLifecycleReconcileRe
 	}
 	for old, next := range desired {
 		if current[old] == next {
+			if stored[old] != renames[old] {
+				if _, err := tx.ExecContext(ctx, `UPDATE knowl_source_supersession SET document_renames=$1 WHERE scope=$2 AND predecessor_adapter=$3 AND predecessor_id=$4`, renames[old], r.Scope, old.Adapter, old.SourceID); err != nil {
+					return nil, false, err
+				}
+			}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO knowl_source_supersession
- (scope,predecessor_adapter,predecessor_id,successor_adapter,successor_id,phase,generation)
- VALUES ($1,$2,$3,$4,$5,'pending',$6)`, r.Scope, old.Adapter, old.SourceID, next.Adapter, next.SourceID, epoch+1); err != nil {
+ (scope,predecessor_adapter,predecessor_id,successor_adapter,successor_id,phase,generation,document_renames)
+ VALUES ($1,$2,$3,$4,$5,'pending',$6,$7)`, r.Scope, old.Adapter, old.SourceID, next.Adapter, next.SourceID, epoch+1, renames[old]); err != nil {
 			return nil, false, err
 		}
 	}

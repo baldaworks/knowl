@@ -33,7 +33,7 @@ func reconcileConfiguredSourceLifecycles(
 				return fmt.Errorf("digest configured source: %w", err)
 			}
 		}
-		desired = append(desired, app.DesiredSourceOwner{Owner: owner, ConfigDigest: digest, Supersedes: source.Supersedes})
+		desired = append(desired, app.DesiredSourceOwner{Owner: owner, ConfigDigest: digest, Supersedes: source.Supersedes, DocumentRenames: source.DocumentRenames})
 	}
 	sort.Slice(desired, func(left, right int) bool {
 		if desired[left].Owner.Adapter != desired[right].Owner.Adapter {

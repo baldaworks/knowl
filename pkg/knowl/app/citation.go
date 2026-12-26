@@ -68,6 +68,17 @@ func ClassifyCitations(ctx context.Context, reader citation.Reader, content Reti
 		return citation.Batch{}, ErrSourceLifecycleConflict
 	}
 	batch.Version = v
+	batch.Current = make(map[knowl.DocumentID]knowl.AcceptedSource, len(byID))
+	for id, i := range byID {
+		batch.Current[id] = inventory.Heads[i]
+	}
+	for from, to := range inventory.Renames {
+		if _, exists := byID[from]; !exists {
+			if i, ok := byID[to]; ok {
+				batch.Current[from] = inventory.Heads[i]
+			}
+		}
+	}
 	return batch, nil
 }
 
@@ -80,6 +91,13 @@ func classifyCitation(ctx context.Context, content RetirementContentReader, inve
 	}
 	i, present := byID[original.SourceDocument.DocumentID]
 	outcome := citation.Exact
+	if target, mapped := inventory.Renames[original.SourceDocument.DocumentID]; !present && mapped {
+		i, present = byID[target]
+		if !present {
+			return citation.Decision{Outcome: citation.Missing}
+		}
+		outcome = citation.Rename
+	}
 	if !present {
 		var found bool
 		i, found = byDigest[original.Version.Digest]

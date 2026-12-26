@@ -56,7 +56,7 @@ type RetirementCommitter interface {
 // ValidateRetirementPlanContext validates the bounded exact page and owner
 // authority encoded in a plan or authenticated stage.
 func ValidateRetirementPlanContext(retirement *knowl.RetirementPlanContext) error {
-	if retirement == nil || (retirement.TransferProof != "" && !validExecutionDigest(retirement.TransferProof)) || strings.TrimSpace(string(retirement.Scope)) == "" || retirement.PageID == "" ||
+	if retirement == nil || len(retirement.TransferRefs) > maxRetirementPageRefs || (len(retirement.TransferRefs) > 0 && retirement.TransferProof == "") || (retirement.TransferProof != "" && !validExecutionDigest(retirement.TransferProof)) || strings.TrimSpace(string(retirement.Scope)) == "" || retirement.PageID == "" ||
 		retirement.PagePath != "wiki/"+string(retirement.PageID)+".md" || !validExecutionDigest(retirement.PageDigest) ||
 		!validExecutionDigest(retirement.AuthorityGeneration) || retirement.AuthorityEpoch == 0 ||
 		len(retirement.Owners) == 0 || len(retirement.Owners) > maxDesiredSourceOwners {
