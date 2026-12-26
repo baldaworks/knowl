@@ -98,7 +98,7 @@ func runIncident(t *testing.T, mode string, store incidentStore, dbPath string, 
 	mixedBody := "Obsolete filesystem fact. " + incidentRetainedFacts
 	if mode == incidentPublishMode {
 		direct := incidentAccept(t, content, "wiki-filesystem", "docs/reference/duplicate.md", incidentRevision, "Obsolete filesystem fact.")
-		refs = append(refs, app.SourceRefKey(direct))
+		refs = append(refs, app.SourceRefKey(direct), app.SourceRefKey(docs[2]))
 		mixedBody = "Obsolete filesystem fact. [" + oldRef + "]\n\n" + incidentRetainedFacts
 	}
 	slices.Sort(refs)

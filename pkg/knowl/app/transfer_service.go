@@ -92,7 +92,7 @@ func (s *RetirementPageService) transferPlan(ctx context.Context, claim knowl.Wo
 		return empty, err
 	}
 	refs := wiki.SourceRefs(string(raw))
-	if len(refs) != len(page.SourceRefs) || len(refs) > s.planner.planLimits.MaxSourceRefs || len(raw) > s.planner.planLimits.MaxFileBytes {
+	if !slices.Equal(refs, draft.refs) || len(refs) > s.planner.planLimits.MaxSourceRefs || len(raw) > s.planner.planLimits.MaxFileBytes {
 		return empty, ErrRetirementPlanInvalid
 	}
 	if err := s.CheckTransferClaim(ctx, claim); err != nil {

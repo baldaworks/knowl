@@ -35,7 +35,7 @@ func TestMigrateSQLiteLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39}
+	versions := []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40}
 	if len(result.Steps) != len(versions) {
 		t.Fatalf("Up steps=%+v", result.Steps)
 	}
@@ -157,7 +157,7 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 	if _, err := Migrate(t.Context(), path, knowl.MigrationUp); err != nil {
 		t.Fatal(err)
 	}
-	for range 6 {
+	for range 7 {
 		if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
 			t.Fatal(err)
 		}
@@ -184,7 +184,7 @@ func TestMigrateSQLiteTransactionalFailureRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err = Migrate(t.Context(), path, knowl.MigrationUp)
-	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 34}, {Stream: migrationTestStream, Version: 35}, {Stream: migrationTestStream, Version: 36}, {Stream: migrationTestStream, Version: 37}, {Stream: migrationTestStream, Version: 38}, {Stream: migrationTestStream, Version: 39}}) {
+	if err != nil || !reflect.DeepEqual(result.Steps, []knowl.MigrationStep{{Stream: migrationTestStream, Version: 34}, {Stream: migrationTestStream, Version: 35}, {Stream: migrationTestStream, Version: 36}, {Stream: migrationTestStream, Version: 37}, {Stream: migrationTestStream, Version: 38}, {Stream: migrationTestStream, Version: 39}, {Stream: migrationTestStream, Version: 40}}) {
 		t.Fatalf("retry: %+v %v", result, err)
 	}
 	checkLegacy()
@@ -196,7 +196,7 @@ func TestMigrateSQLitePartialProgress(t *testing.T) {
 	if _, err := Migrate(t.Context(), path, knowl.MigrationUp); err != nil {
 		t.Fatal(err)
 	}
-	for range 16 {
+	for range 17 {
 		if _, err := Migrate(t.Context(), path, knowl.MigrationDown); err != nil {
 			t.Fatal(err)
 		}

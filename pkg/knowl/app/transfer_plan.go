@@ -14,6 +14,7 @@ import (
 type transferDraft struct {
 	page         knowl.PageSnapshot
 	doc          okf.Document
+	refs         []string
 	replacements map[string]knowl.AcceptedSource
 	changed      map[string]knowl.AcceptedSource
 	versions     []citation.Version
@@ -85,9 +86,9 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 	if fields == nil {
 		return nil, ErrRetirementPlanInvalid
 	}
-	values := make([]any, len(meta.SourceRefs))
+	values := make([]any, 0, len(meta.SourceRefs))
 	seen := map[string]bool{}
-	for i, ref := range meta.SourceRefs {
+	for _, ref := range meta.SourceRefs {
 		if s, ok := d.replacements[ref]; ok {
 			if meta.SourceDocument != nil && *meta.SourceDocument == sources[ref].SourceDocument {
 				v := s.SourceDocument
@@ -95,13 +96,18 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 			}
 			ref = SourceRefKey(s)
 		}
-		if seen[ref] || ref == "" {
+		if ref == "" {
 			return nil, ErrRetirementPlanInvalid
 		}
-		seen[ref] = true
-		values[i] = ref
+		// Several distinct citations can converge on one accepted revision.
+		if !seen[ref] {
+			seen[ref] = true
+			values = append(values, ref)
+			d.refs = append(d.refs, ref)
+		}
 	}
 	fields["source_refs"] = values
+	slices.Sort(d.refs)
 	return d, nil
 }
 

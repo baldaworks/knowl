@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/baldaworks/knowl/pkg/knowl/internal/citation"
@@ -50,6 +51,49 @@ func TestTransferPlan(t *testing.T) {
 		m[old] = inv
 	}
 	page := knowl.PageSnapshot{ID: "test", Path: "wiki/test.md", Content: "---\ntype: concept\ntitle: Test\nknowl:\n  id: test\n  source_refs: [" + refs[0] + ", " + refs[1] + ", " + refs[2] + "]\n---\nBody  \n"}
+	for _, tc := range []struct {
+		name    string
+		extra   string
+		invalid bool
+	}{
+		{"existing successor", want[0], false},
+		{"two predecessors", "", false},
+		{"duplicate input", refs[0], true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := page
+			if tc.extra != "" {
+				input.Content = strings.Replace(input.Content, "source_refs: [", "source_refs: ["+tc.extra+", ", 1)
+			} else {
+				old := f.manifests[refs[0]]
+				old.Version.Version = "earlier"
+				old.SourceDocument.Revision = "earlier"
+				key := SourceRefKey(old)
+				f.manifests[key], f.raw[key] = old, "body"
+				input.Content = strings.Replace(input.Content, "source_refs: [", "source_refs: ["+key+", ", 1)
+			}
+			input.SourceRefs = wiki.SourceRefs(input.Content)
+			input.Digest = digestHierarchyBytes([]byte(input.Content))
+			draft, err := planTransfer(t.Context(), m, f, transferTestScope, input, owners)
+			if tc.invalid {
+				if !errors.Is(err, ErrRetirementPlanInvalid) {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := draft.render(draft.doc.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta, err := wiki.ParseFrontmatter(string(raw))
+			if err != nil || !slices.Equal(meta.SourceRefs, want) {
+				t.Fatal(meta.SourceRefs, err)
+			}
+		})
+	}
 	page.SourceRefs = wiki.SourceRefs(page.Content)
 	page.Digest = digestHierarchyBytes([]byte(page.Content))
 	d, err := planTransfer(t.Context(), m, f, transferTestScope, page, owners)
