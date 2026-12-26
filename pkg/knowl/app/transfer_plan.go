@@ -16,6 +16,7 @@ type transferDraft struct {
 	doc          okf.Document
 	refs         []string
 	replacements map[string]knowl.AcceptedSource
+	originals    map[string]knowl.AcceptedSource
 	changed      map[string]knowl.AcceptedSource
 	versions     []citation.Version
 	counts       []citation.Counts
@@ -38,7 +39,7 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 	if err != nil {
 		return nil, ErrRetirementEvidenceUnavailable
 	}
-	d := &transferDraft{page: page, doc: doc, replacements: map[string]knowl.AcceptedSource{}, changed: map[string]knowl.AcceptedSource{}}
+	d := &transferDraft{page: page, originals: sources, doc: doc, replacements: map[string]knowl.AcceptedSource{}, changed: map[string]knowl.AcceptedSource{}}
 	for _, o := range owners {
 		var keys []citation.Occurrence
 		for i, ref := range meta.SourceRefs {

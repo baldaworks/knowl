@@ -117,3 +117,29 @@ func TestReviewTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedTransferReviewRequiresAllRevisions(t *testing.T) {
+	input := testRetirementInput()
+	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "Mixed page", MaxBytes: 1 << 20, Revisions: []app.TransferRevision{
+		{SourceRef: "a", Previous: "old", Current: "current"},
+		{SourceRef: "a", Previous: "older", Current: "current"},
+		{SourceRef: "b", Previous: "prior", Current: "latest"},
+	}}
+	for _, refs := range [][]string{{"a", "b"}, {"a"}, {"a", "foreign"}} {
+		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": refs, "edits": []maintainerFileEditOutput{{Path: in.Path, ExpectedDigest: in.Digest, Content: "KEEP"}}})
+		var captured string
+		m, err := newRuntimeMaintainer(&fakeRuntimeFactory{agent: newCapturingOutputAgent(t, &captured, string(out))}, providerFailureClass, t.TempDir(), runtimeMaintainerOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Close() })
+		got, err := m.ReviewTransfer(t.Context(), in)
+		if reflect.DeepEqual(refs, []string{"a", "b"}) {
+			if err != nil || got != "KEEP" {
+				t.Fatal(got, err)
+			}
+		} else if err == nil {
+			t.Fatal("accepted incomplete or foreign revisions")
+		}
+	}
+}

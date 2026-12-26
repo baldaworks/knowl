@@ -696,9 +696,12 @@ claim can be reclaimed. The worker transfers all eligible citations on a page in
 Matching IDs with unchanged bytes and unique renames preserve the page body.
 A changed document with the same ID takes priority over copies of its old
 content. The configured maintainer reassesses the affected text against the
-new revision. For mixed pages the worker requires a uniquely attributed plain
-text line ending in a space and the original citation in brackets (`[ref]`).
-If attribution is unclear or review fails, the whole page stays unchanged.
+new revision. On mixed pages with inline citations, Knowl reviews uniquely
+attributed plain text lines ending in a space and the original citation in
+brackets (`[ref]`). When changed sources are cited only in page metadata,
+Knowl compares the previous and current revisions together. The reviewer may
+confirm the page or propose exact, non-overlapping replacements in prose.
+If review fails or an edit is ambiguous, the whole page stays unchanged.
 Missing or ambiguous matches retain their references. Transfer work never
 deletes a page.
 

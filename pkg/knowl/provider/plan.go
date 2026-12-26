@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -224,7 +225,16 @@ func planEventText(event *session.Event) string {
 
 // ReviewTransfer accepts only the replacement text for the requested span.
 func (maintainer *RuntimeMaintainer) ReviewTransfer(ctx context.Context, in app.TransferReview) (string, error) {
-	envelope, err := json.Marshal(map[string]any{"operation": "source_transfer", "required_schema_digest": in.SchemaDigest, "input": in})
+	refs := []string{in.Evidence.SourceRef}
+	if len(in.Revisions) > 0 {
+		refs = nil
+		for _, rev := range in.Revisions {
+			if !slices.Contains(refs, rev.SourceRef) {
+				refs = append(refs, rev.SourceRef)
+			}
+		}
+	}
+	envelope, err := json.Marshal(map[string]any{"operation": "source_transfer", "required_schema_digest": in.SchemaDigest, "input": in, "allowed_source_refs": refs})
 	if err != nil || sourceWrappedBytes(len(envelope)) > min(in.MaxBytes, maintainer.maxInput) {
 		return "", permanentProviderFailure(reasonProviderInputLimit)
 	}
@@ -237,7 +247,7 @@ func (maintainer *RuntimeMaintainer) ReviewTransfer(ctx context.Context, in app.
 		}
 		decoder := json.NewDecoder(strings.NewReader(candidate))
 		decoder.DisallowUnknownFields()
-		if !json.Valid([]byte(candidate)) || decoder.Decode(&wire) != nil || wire.Digest != in.SchemaDigest || len(wire.Edits) != 1 || wire.Edits[0].Path != in.Path || wire.Edits[0].ExpectedDigest != in.Digest || len(wire.Refs) != 1 || wire.Refs[0] != in.Evidence.SourceRef {
+		if !json.Valid([]byte(candidate)) || decoder.Decode(&wire) != nil || wire.Digest != in.SchemaDigest || len(wire.Edits) != 1 || wire.Edits[0].Path != in.Path || wire.Edits[0].ExpectedDigest != in.Digest || !slices.Equal(wire.Refs, refs) {
 			return app.ErrRetirementPlanInvalid
 		}
 		result = wire.Edits[0].Content

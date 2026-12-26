@@ -13,13 +13,14 @@ import (
 	"github.com/yuin/goldmark/v2/parser"
 )
 
-// TransferReview scopes reassessment to one verified revision and one isolated span.
+// TransferReview scopes reassessment to a cited span or a set of verified revision pairs.
 type TransferReview struct {
 	Path         string                   `json:"path"`
 	Digest       string                   `json:"digest"`
 	SchemaDigest string                   `json:"schema_digest"`
 	Original     string                   `json:"original"`
-	Evidence     knowl.RetirementEvidence `json:"evidence"`
+	Evidence     knowl.RetirementEvidence `json:"evidence,omitzero"`
+	Revisions    []TransferRevision       `json:"revisions,omitempty"`
 	MaxBytes     int                      `json:"-"`
 }
 
@@ -43,6 +44,9 @@ func (p *RetirementPlanner) reviewTransfer(ctx context.Context, d *transferDraft
 	whole := len(d.page.SourceRefs) == 1
 	var allowed map[int]bool
 	if !whole {
+		if !hasInlineTransferRef(d) {
+			return p.reviewMixed(ctx, reviewer, d, schema)
+		}
 		allowed = plainParagraphLines(d.doc.Body)
 	}
 	remaining := p.requestBudget.MaxBytes
