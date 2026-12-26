@@ -292,6 +292,14 @@ func validateRetirementPageEdit(edit prospectiveEdit, pageID knowl.PageID, exist
 	default:
 		return nil, contentInvalidError(edit.Target, "retirement.plan_invalid")
 	}
+	// Publication independently recomputes this exact set under the writer
+	// lock. It can include refreshed revisions of existing successor refs.
+	if retirement.TransferProof != "" && len(retirement.TransferRefs) > 0 {
+		if !slices.Equal(retirement.TransferRefs, knowlwiki.SourceRefs(edit.Content)) {
+			return nil, contentInvalidError(edit.Target, "citation.lineage_removed")
+		}
+		return diagnostics, nil
+	}
 	for _, ref := range previous.SourceRefs {
 		if _, retained := currentRefs[ref]; retained {
 			continue

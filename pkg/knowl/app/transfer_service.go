@@ -72,7 +72,7 @@ func (s *RetirementPageService) transferPlan(ctx context.Context, claim knowl.Wo
 		return empty, err
 	}
 	v := draft.versions[0]
-	r := &knowl.RetirementPlanContext{Scope: scope, PageID: page.ID, PagePath: page.Path, PageDigest: page.Digest, AuthorityGeneration: v.AuthorityGeneration, AuthorityEpoch: v.AuthorityEpoch, TransferProof: draft.proof(payload.RetirementGeneration)}
+	r := &knowl.RetirementPlanContext{Scope: scope, PageID: page.ID, PagePath: page.Path, PageDigest: page.Digest, AuthorityGeneration: v.AuthorityGeneration, AuthorityEpoch: v.AuthorityEpoch, TransferRefs: slices.Clone(draft.refs), TransferProof: draft.proof(payload.RetirementGeneration)}
 	for _, o := range payload.Transfer.Owners {
 		state, err := s.lifecycles.SourceLifecycle(ctx, scope, o)
 		if err != nil || state.AuthorityEpoch != v.AuthorityEpoch || state.AuthorityGeneration != v.AuthorityGeneration || (state.State != knowl.SourceLifecycleSuperseded && state.State != knowl.SourceLifecycleRetiring) {

@@ -30,7 +30,7 @@ func transferDescriptor(scope knowl.ScopeRef, page CanonicalPageProvenance, vers
 		versions[i].CandidateDigest = ""
 		versions[i].Checkpoint = ""
 	}
-	encoded, _ := json.Marshal([]any{"knowl.transfer.v1", scope, page.ID, page.Digest, page.SourceRefs, versions})
+	encoded, _ := json.Marshal([]any{"knowl.transfer.v2", scope, page.ID, page.Digest, page.SourceRefs, versions})
 	fingerprint := sha256.Sum256(encoded)
 	return knowl.RetirementPageExecutionDescriptor{PageID: page.ID, Owner: owners[0], RetirementGeneration: hex.EncodeToString(fingerprint[:]), Transfer: &knowl.TransferPage{Owners: owners}}
 }
@@ -76,6 +76,18 @@ func (c *SourceRetirementCoordinator) advanceTransfer(ctx context.Context, state
 			progress, err := c.operationProgress(ctx, state)
 			if err != nil {
 				return result, err
+			}
+			// Historical failures may have been superseded by a successful rebuild.
+			if progress.Operations.Failed > 0 {
+				if reader, ok := store.(TransferStatusReader); ok {
+					latest, e := reader.TransferStatus(ctx, c.scope, state.Owner, true, c.projection)
+					if e != nil {
+						return result, e
+					}
+					if len(latest) == 1 && latest[0].Blocked == 0 && latest[0].Unknown == 0 {
+						progress.Operations.Failed = 0
+					}
+				}
 			}
 			if blocker := retirementOperationBlocker(progress.Operations); blocker != "" {
 				result.BlockerCode = blocker

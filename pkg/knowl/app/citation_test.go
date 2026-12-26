@@ -70,6 +70,9 @@ func TestClassifyCitations(t *testing.T) {
 	expect(prefix+"b", "previous", citation.Changed, add(next, prefix+"b", "new"))
 	add(next, "moved", "previous")
 	expect("absent", "unique", citation.Rename, add(next, "renamed", "unique"))
+	f.inventory.Renames = map[knowl.DocumentID]knowl.DocumentID{"former-id": "new", knowl.DocumentID(prefix + "b"): "moved", "gone": "missing"}
+	expect("former-id", "previous", citation.Changed, add(next, "new", "rewritten"))
+	expect("gone", "unique", citation.Missing, empty)
 	expect("lost", "nothing", citation.Missing, empty)
 	expect("multiple", "same", citation.Ambiguous, empty)
 	broken := add(next, "broken", "bad")
@@ -80,7 +83,7 @@ func TestClassifyCitations(t *testing.T) {
 	f.raw[inputs[len(inputs)-1].Ref] = "tampered"
 	for range 2 {
 		batch, err := ClassifyCitations(t.Context(), f, f, v.Scope, old, inputs)
-		if err != nil || batch.Version != v || !maps.Equal(batch.Decisions, want) {
+		if err != nil || batch.Version != v || batch.Current["former-id"] != batch.Current["new"] || batch.Current[knowl.DocumentID(prefix+"b")].SourceDocument.DocumentID != knowl.DocumentID(prefix+"b") || !maps.Equal(batch.Decisions, want) {
 			t.Fatalf("classification: %+v %v", batch, err)
 		}
 		slices.Reverse(inputs)

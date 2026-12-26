@@ -695,13 +695,32 @@ gets one reservation per page revision and verified set of owners. An expired
 claim can be reclaimed. The worker transfers all eligible citations on a page in one edit.
 Matching IDs with unchanged bytes and unique renames preserve the page body.
 A changed document with the same ID takes priority over copies of its old
-content. The configured maintainer reassesses the affected text against the
-new revision. On mixed pages with inline citations, Knowl reviews uniquely
-attributed plain text lines ending in a space and the original citation in
-brackets (`[ref]`). When changed sources are cited only in page metadata,
-Knowl compares the previous and current revisions together. The reviewer may
-confirm the page or propose exact, non-overlapping replacements in prose.
-If review fails or an edit is ambiguous, the whole page stays unchanged.
+content. For a move with edits, declare exact document IDs on a successor
+with one predecessor. Use the spelling stored by the adapter, including
+case and percent escapes.
+
+```yaml
+supersedes:
+  - adapter: wiki-filesystem
+    id: wiki
+document_renames:
+  - from: Guide/Old.md
+    to: Reference/New.md
+```
+
+Knowl checks the original ID first, then a declared destination, then a
+unique digest match when no mapping applies. An absent declared destination
+keeps the original citation. Several documents may converge on one revision.
+During a rebuild, existing successor citations also follow the current ID or
+its declared destination. A missing successor document blocks the rebuild.
+Changing mappings restarts discovery without changing the Git sync identity.
+
+When evidence changes, the maintainer receives the operator schema, original
+page and verified texts for the resulting citation set. It rewrites the entire
+Markdown body, including tables, links and inline code. Knowl renders the
+frontmatter and deduplicates references. Failed reviews leave the page intact.
+Migration 42 restarts discovery for superseded owners without replaying
+committed writes. Save the mapping configuration before downgrading.
 Missing or ambiguous matches retain their references. Transfer work never
 deletes a page.
 

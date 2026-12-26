@@ -498,6 +498,14 @@ func TestConfiguredSupersedes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mapped, err := hostConfig(loadTestConfig(t, testConfigOptions{knowl: source + "    supersedes: [{adapter: wiki-filesystem, id: wiki}]\n    document_renames: [{from: Old%2DPath.md, to: New/Page.md}]\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := mapped.Sources[0]
+	if len(m.DocumentRenames) != 1 || m.DocumentRenames[0].From != "Old%2DPath.md" || m.DocumentRenames[0].To != "New/Page.md" || m.ConfigDigest != before.Sources[0].ConfigDigest {
+		t.Fatal("invalid document mapping or changed source identity")
+	}
 	got := after.Sources[0]
 	if len(got.Supersedes) != 2 || got.Supersedes[0].SourceID != "old" || got.ConfigDigest != before.Sources[0].ConfigDigest {
 		t.Fatal("wrong predecessors or changed Git digest")

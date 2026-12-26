@@ -155,7 +155,7 @@ func normalizeSources(workspace, baseDir string, sources []domain.Source) ([]dom
 		if err != nil {
 			return nil, err
 		}
-		desired[i] = app.DesiredSourceOwner{Owner: owner, Supersedes: source.Supersedes}
+		desired[i] = app.DesiredSourceOwner{Owner: owner, Supersedes: source.Supersedes, DocumentRenames: source.DocumentRenames}
 	}
 	if err := app.NormalizeSupersedes(desired); err != nil {
 		return nil, fmt.Errorf("supersedes: %w", err)

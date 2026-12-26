@@ -1,8 +1,8 @@
 {
-  "release_version": "0.10.3",
+  "release_version": "0.10.4",
   "argv": {
     "local_version": ["knowl", "version", "--json"],
-    "fallback_prefix": ["npx", "--yes", "@baldaworks/knowl@0.10.3"],
+    "fallback_prefix": ["npx", "--yes", "@baldaworks/knowl@0.10.4"],
     "all_sources": ["run"],
     "one_source": ["run", "--source", "<validated-source-id>"]
   },

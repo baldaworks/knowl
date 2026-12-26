@@ -14,6 +14,7 @@ type RetirementOwnerAuthority struct {
 // RetirementPlanContext confines lineage removal and explicit deletion to one
 // exact current page under one lifecycle authority generation.
 type RetirementPlanContext struct {
+	TransferRefs        []string                   `json:"transfer_refs,omitempty" yaml:"transfer_refs,omitempty"`
 	TransferProof       string                     `json:"transfer_proof,omitempty" yaml:"transfer_proof,omitempty"`
 	Scope               ScopeRef                   `json:"scope" yaml:"scope"`
 	PageID              PageID                     `json:"page_id" yaml:"page_id"`

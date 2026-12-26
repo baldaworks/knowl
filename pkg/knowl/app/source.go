@@ -592,6 +592,7 @@ func ValidateDocumentListOptions(options DocumentListOptions) (DocumentListOptio
 func SourceConfigDigest(source knowl.Source) (string, error) {
 	clone := source
 	clone.ConfigDigest = ""
+	clone.DocumentRenames = nil
 	clone.Supersedes = nil
 	maxDocuments, err := NormalizeSourceMaxDocuments(clone.Sync.MaxDocuments)
 	if err != nil {

@@ -17,6 +17,7 @@ type Version struct {
 }
 
 type Inventory struct {
+	Renames map[knowl.DocumentID]knowl.DocumentID
 	Version Version
 	Heads   []knowl.AcceptedSource
 }
@@ -55,6 +56,7 @@ type Decision struct {
 // transaction. A conflict invalidates every decision, including unchanged
 // references. Discard the batch and classify again from a fresh inventory.
 type Batch struct {
+	Current   map[knowl.DocumentID]knowl.AcceptedSource
 	Version   Version
 	Decisions map[Occurrence]Decision
 }

@@ -95,16 +95,23 @@ const (
 	SourcePriorityHigh   SourcePriority = "high"
 )
 
+// DocumentRename links exact document IDs across a source handoff.
+type DocumentRename struct {
+	From DocumentID `json:"from" mapstructure:"from"`
+	To   DocumentID `json:"to" mapstructure:"to"`
+}
+
 // Source describes one configured authoritative source.
 type Source struct {
-	Supersedes   []SourceOwner    `json:"supersedes,omitempty"`
-	Priority     SourcePriority   `json:"priority,omitempty"`
-	ID           SourceID         `json:"id"`
-	Type         SourceType       `json:"type"`
-	Enabled      bool             `json:"enabled"`
-	Config       SourceConfig     `json:"config"`
-	Sync         SourceSyncPolicy `json:"sync"`
-	ConfigDigest string           `json:"config_digest,omitempty"`
+	DocumentRenames []DocumentRename `json:"document_renames,omitempty"`
+	Supersedes      []SourceOwner    `json:"supersedes,omitempty"`
+	Priority        SourcePriority   `json:"priority,omitempty"`
+	ID              SourceID         `json:"id"`
+	Type            SourceType       `json:"type"`
+	Enabled         bool             `json:"enabled"`
+	Config          SourceConfig     `json:"config"`
+	Sync            SourceSyncPolicy `json:"sync"`
+	ConfigDigest    string           `json:"config_digest,omitempty"`
 }
 
 // DocumentRef is a cheap source descriptor used before content is fetched.

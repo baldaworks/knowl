@@ -565,6 +565,7 @@ func cloneRetirementContext(input *knowl.RetirementPlanContext) *knowl.Retiremen
 		return nil
 	}
 	result := *input
+	result.TransferRefs = slices.Clone(input.TransferRefs)
 	result.Owners = slices.Clone(input.Owners)
 	return &result
 }
@@ -573,7 +574,7 @@ func sameRetirementContext(left, right *knowl.RetirementPlanContext) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.TransferProof == right.TransferProof && left.Scope == right.Scope && left.PageID == right.PageID && left.PagePath == right.PagePath && left.PageDigest == right.PageDigest &&
+	return slices.Equal(left.TransferRefs, right.TransferRefs) && left.TransferProof == right.TransferProof && left.Scope == right.Scope && left.PageID == right.PageID && left.PagePath == right.PagePath && left.PageDigest == right.PageDigest &&
 		left.AuthorityGeneration == right.AuthorityGeneration && left.AuthorityEpoch == right.AuthorityEpoch && slices.Equal(left.Owners, right.Owners)
 }
 

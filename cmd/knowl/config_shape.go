@@ -122,15 +122,16 @@ type OperatorConfig struct {
 
 // SourceConfig configures one named authoritative knowledge source.
 type SourceConfig struct {
-	Supersedes []knowltypes.SourceOwner  `mapstructure:"supersedes"`
-	Priority   knowltypes.SourcePriority `mapstructure:"priority"`
-	ID         knowltypes.SourceID       `mapstructure:"id"`
-	Type       knowltypes.SourceType     `mapstructure:"type"`
-	Enabled    *bool                     `mapstructure:"enabled"`
-	Filesystem *FilesystemSourceConfig   `mapstructure:"filesystem"`
-	Git        *GitSourceConfig          `mapstructure:"git"`
-	LLMSTxt    *LLMSTxtSourceConfig      `mapstructure:"llms_txt"`
-	Sync       SourceSyncConfig          `mapstructure:"sync"`
+	DocumentRenames []knowltypes.DocumentRename `mapstructure:"document_renames"`
+	Supersedes      []knowltypes.SourceOwner    `mapstructure:"supersedes"`
+	Priority        knowltypes.SourcePriority   `mapstructure:"priority"`
+	ID              knowltypes.SourceID         `mapstructure:"id"`
+	Type            knowltypes.SourceType       `mapstructure:"type"`
+	Enabled         *bool                       `mapstructure:"enabled"`
+	Filesystem      *FilesystemSourceConfig     `mapstructure:"filesystem"`
+	Git             *GitSourceConfig            `mapstructure:"git"`
+	LLMSTxt         *LLMSTxtSourceConfig        `mapstructure:"llms_txt"`
+	Sync            SourceSyncConfig            `mapstructure:"sync"`
 }
 
 type LLMSTxtSourceConfig struct {
@@ -187,15 +188,16 @@ type SourceSyncConfig struct {
 }
 
 type rawSourceConfig struct {
-	Supersedes []map[string]any           `mapstructure:"supersedes"`
-	Priority   *knowltypes.SourcePriority `mapstructure:"priority"`
-	ID         knowltypes.SourceID        `mapstructure:"id"`
-	Type       knowltypes.SourceType      `mapstructure:"type"`
-	Enabled    *bool                      `mapstructure:"enabled"`
-	Filesystem *FilesystemSourceConfig    `mapstructure:"filesystem"`
-	Git        *GitSourceConfig           `mapstructure:"git"`
-	LLMSTxt    *LLMSTxtSourceConfig       `mapstructure:"llms_txt"`
-	Sync       rawSourceSyncConfig        `mapstructure:"sync"`
+	DocumentRenames []knowltypes.DocumentRename `mapstructure:"document_renames"`
+	Supersedes      []map[string]any            `mapstructure:"supersedes"`
+	Priority        *knowltypes.SourcePriority  `mapstructure:"priority"`
+	ID              knowltypes.SourceID         `mapstructure:"id"`
+	Type            knowltypes.SourceType       `mapstructure:"type"`
+	Enabled         *bool                       `mapstructure:"enabled"`
+	Filesystem      *FilesystemSourceConfig     `mapstructure:"filesystem"`
+	Git             *GitSourceConfig            `mapstructure:"git"`
+	LLMSTxt         *LLMSTxtSourceConfig        `mapstructure:"llms_txt"`
+	Sync            rawSourceSyncConfig         `mapstructure:"sync"`
 }
 
 type rawScopeConfig struct {
@@ -347,7 +349,7 @@ func normalizeSourceConfigs(configs []rawSourceConfig) ([]SourceConfig, error) {
 			}
 			predecessors = append(predecessors, knowltypes.SourceOwner{Adapter: knowltypes.SourceAdapterID(adapter), SourceID: knowltypes.SourceID(id)})
 		}
-		normalized = append(normalized, SourceConfig{Supersedes: predecessors,
+		normalized = append(normalized, SourceConfig{Supersedes: predecessors, DocumentRenames: config.DocumentRenames,
 			Priority: priority,
 			ID:       config.ID, Type: config.Type, Enabled: config.Enabled,
 			Filesystem: config.Filesystem, Git: config.Git, LLMSTxt: config.LLMSTxt,

@@ -102,9 +102,9 @@ func testRetirementInput() knowl.RetirementInput {
 
 func TestReviewTransfer(t *testing.T) {
 	input := testRetirementInput()
-	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "old", Evidence: input.Evidence[0], MaxBytes: 1 << 20}
-	for _, ref := range []string{in.Evidence.SourceRef, "foreign"} {
-		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": []string{ref}, "edits": []map[string]string{{"path": in.Path, "expected_digest": in.Digest, "content": "updated span"}}})
+	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "old", Evidence: input.Evidence, MaxBytes: 1 << 20}
+	for _, ref := range []string{in.Evidence[0].SourceRef, "foreign"} {
+		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": []string{ref}, "edits": []map[string]string{{"path": in.Path, "expected_digest": in.Digest, "content": "# Updated"}}})
 		var captured string
 		m, err := newRuntimeMaintainer(&fakeRuntimeFactory{agent: newCapturingOutputAgent(t, &captured, string(out))}, providerFailureClass, t.TempDir(), runtimeMaintainerOptions{})
 		if err != nil {
@@ -112,7 +112,7 @@ func TestReviewTransfer(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = m.Close() })
 		got, err := m.ReviewTransfer(t.Context(), in)
-		if ref == in.Evidence.SourceRef && (err != nil || got != "updated span") || ref != in.Evidence.SourceRef && err == nil {
+		if ref == in.Evidence[0].SourceRef && (err != nil || got != "# Updated") || ref != in.Evidence[0].SourceRef && err == nil {
 			t.Fatal(got, err)
 		}
 	}
@@ -120,13 +120,9 @@ func TestReviewTransfer(t *testing.T) {
 
 func TestMixedTransferReviewRequiresAllRevisions(t *testing.T) {
 	input := testRetirementInput()
-	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "Mixed page", MaxBytes: 1 << 20, Revisions: []app.TransferRevision{
-		{SourceRef: "a", Previous: "old", Current: "current"},
-		{SourceRef: "a", Previous: "older", Current: "current"},
-		{SourceRef: "b", Previous: "prior", Current: "latest"},
-	}}
+	in := app.TransferReview{SchemaDigest: input.Schema.Digest, Path: input.Page.Path, Digest: input.Page.Digest, Original: "Mixed page", MaxBytes: 1 << 20, Evidence: []knowl.RetirementEvidence{{SourceRef: "a"}, {SourceRef: "b"}}}
 	for _, refs := range [][]string{{"a", "b"}, {"a"}, {"a", "foreign"}} {
-		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": refs, "edits": []maintainerFileEditOutput{{Path: in.Path, ExpectedDigest: in.Digest, Content: "KEEP"}}})
+		out, _ := json.Marshal(map[string]any{"schema_digest": in.SchemaDigest, "source_refs": refs, "edits": []maintainerFileEditOutput{{Path: in.Path, ExpectedDigest: in.Digest, Content: "# Reviewed"}}})
 		var captured string
 		m, err := newRuntimeMaintainer(&fakeRuntimeFactory{agent: newCapturingOutputAgent(t, &captured, string(out))}, providerFailureClass, t.TempDir(), runtimeMaintainerOptions{})
 		if err != nil {
@@ -135,7 +131,7 @@ func TestMixedTransferReviewRequiresAllRevisions(t *testing.T) {
 		t.Cleanup(func() { _ = m.Close() })
 		got, err := m.ReviewTransfer(t.Context(), in)
 		if reflect.DeepEqual(refs, []string{"a", "b"}) {
-			if err != nil || got != "KEEP" {
+			if err != nil || got != "# Reviewed" {
 				t.Fatal(got, err)
 			}
 		} else if err == nil {

@@ -31,14 +31,16 @@ type reviewIncident struct {
 
 func (m *reviewIncident) ReviewTransfer(_ context.Context, in app.TransferReview) (string, error) {
 	m.calls++
-	if in.Evidence.Source != m.want || in.Evidence.Text != "Reviewed filesystem fact." {
+	if !slices.ContainsFunc(in.Evidence, func(e domain.RetirementEvidence) bool {
+		return e.Source == m.want && e.Text == "Reviewed filesystem fact."
+	}) {
 		return "", errors.New("unexpected revision")
 	}
 	if in.Path == incidentPagePath {
 		if m.calls == 1 {
 			return "", context.DeadlineExceeded
 		}
-		return "Unsupported [citation]", nil
+		return "", nil
 	}
 	return "# Runtime contribution catalog\n\nReviewed filesystem fact.\n", nil
 }
@@ -151,7 +153,7 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 	if driver == "pgx" {
 		cfg = MigrationConfig{StoreDriver: StorePostgres, PostgresDSN: dbPath}
 	}
-	for _, direction := range []domain.MigrationDirection{domain.MigrationDown, domain.MigrationDown, domain.MigrationUp} {
+	for _, direction := range []domain.MigrationDirection{domain.MigrationDown, domain.MigrationDown, domain.MigrationDown, domain.MigrationUp} {
 		if _, err := MigrateDatabase(ctx, cfg, direction); err != nil {
 			t.Fatal(err)
 		}

@@ -16,7 +16,6 @@ type transferDraft struct {
 	doc          okf.Document
 	refs         []string
 	replacements map[string]knowl.AcceptedSource
-	originals    map[string]knowl.AcceptedSource
 	changed      map[string]knowl.AcceptedSource
 	versions     []citation.Version
 	counts       []citation.Counts
@@ -39,7 +38,8 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 	if err != nil {
 		return nil, ErrRetirementEvidenceUnavailable
 	}
-	d := &transferDraft{page: page, originals: sources, doc: doc, replacements: map[string]knowl.AcceptedSource{}, changed: map[string]knowl.AcceptedSource{}}
+	d := &transferDraft{page: page, doc: doc, replacements: map[string]knowl.AcceptedSource{}, changed: map[string]knowl.AcceptedSource{}}
+	var batches []citation.Batch
 	for _, o := range owners {
 		var keys []citation.Occurrence
 		for i, ref := range meta.SourceRefs {
@@ -57,6 +57,7 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 		if batch.Version.CurrentRun == "" {
 			return nil, ErrSourceLifecycleConflict
 		}
+		batches = append(batches, batch)
 		d.versions = append(d.versions, batch.Version)
 		counts := citation.Counts{Generation: batch.Version.BindingGeneration}
 		for _, key := range keys {
@@ -79,6 +80,25 @@ func planTransfer(ctx context.Context, reader citation.Reader, content Retiremen
 	}
 	if len(d.replacements) == 0 {
 		return d, ErrRetirementEvidenceUnavailable
+	}
+	// A rebuild must not mix older successor citations with the current
+	// revision of the same document. Resolve moves before deduplication.
+	if len(d.changed) > 0 {
+		for _, batch := range batches {
+			for _, ref := range refs {
+				src := sources[ref]
+				if !citationOwner(src, scope, batch.Version.Successor) {
+					continue
+				}
+				head, ok := batch.Current[src.SourceDocument.DocumentID]
+				if !ok {
+					return d, ErrRetirementEvidenceUnavailable
+				}
+				if !SourceRefMatches(ref, head) {
+					d.replacements[ref] = head
+				}
+			}
+		}
 	}
 	fields := doc.Metadata.Extensions
 	if !meta.Legacy {
