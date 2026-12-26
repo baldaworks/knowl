@@ -136,9 +136,30 @@ func testTransferRecovery(t *testing.T, dbPath string, reservations []app.Mainte
 			t.Fatalf("missing searchable page %s", expected)
 		}
 	}
-	failure := domain.Failure{Class: "retirement_plan", Reason: app.RetirementPlanInvalidCode, OperationID: string(mixed)}
+	failure := domain.Failure{Class: "retirement_planning", Reason: app.RetirementPlanInvalidCode, OperationID: string(mixed)}
 	if err := store.FailClaim(ctx, testScope, mixed, mixedClaim.Lease.Token, failure); err != nil {
 		t.Fatal(err)
+	}
+	// Simulate a pre-upgrade collision before classification counts were
+	// saved. The classified mixed page above must stay blocked.
+	unclassified := incidentClaim(t, store, direct, "unclassified")
+	failure.OperationID = string(direct)
+	if err := store.FailClaim(ctx, testScope, direct, unclassified.Lease.Token, failure); err != nil {
+		t.Fatal(err)
+	}
+	cfg := MigrationConfig{StoreDriver: StoreSQLite, StorePath: dbPath}
+	if driver == "pgx" {
+		cfg = MigrationConfig{StoreDriver: StorePostgres, PostgresDSN: dbPath}
+	}
+	for _, direction := range []domain.MigrationDirection{domain.MigrationDown, domain.MigrationUp} {
+		if _, err := MigrateDatabase(ctx, cfg, direction); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for op, expected := range map[domain.OperationID]domain.OperationStatus{direct: domain.StatusReceived, mixed: domain.StatusFailed} {
+		if got, err := store.Operation(ctx, testScope, op); err != nil || got.Status != expected {
+			t.Fatalf("after upgrade: %s, want %s, error %v", got.Status, expected, err)
+		}
 	}
 	staged := func(id domain.OperationID) domain.WorkClaim {
 		t.Helper()
