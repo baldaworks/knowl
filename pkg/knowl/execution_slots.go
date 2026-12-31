@@ -8,7 +8,6 @@ import (
 
 	"github.com/baldaworks/knowl/pkg/knowl/app"
 	runtimeprovider "github.com/baldaworks/knowl/pkg/knowl/provider"
-	"github.com/baldaworks/runtime/v2/agentconfig"
 	"github.com/baldaworks/runtime/v2/agentfactory"
 	adkagent "google.golang.org/adk/v2/agent"
 )
@@ -176,15 +175,6 @@ func (factory *serialRuntimeFactory) Build(ctx context.Context, request agentfac
 	}
 	return factory.RuntimeFactory.Build(ctx, request)
 }
-func (factory *serialRuntimeFactory) GetAgentConfig(id string) (agentconfig.Config, error) {
-	if f, ok := factory.RuntimeFactory.(interface {
-		GetAgentConfig(id string) (agentconfig.Config, error)
-	}); ok {
-		return f.GetAgentConfig(id)
-	}
-	return agentconfig.Config{}, nil
-}
-
 func (factory *serialRuntimeFactory) ValidateAgent(id string) error {
 	if validator, ok := factory.RuntimeFactory.(runtimeprovider.RuntimeFactoryValidator); ok {
 		return validator.ValidateAgent(id)

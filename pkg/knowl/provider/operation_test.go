@@ -9,39 +9,27 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/baldaworks/runtime/v2/agentconfig"
 	"github.com/metalagman/go-adk-acpagent/v2"
 )
 
-type maintenanceFactory struct {
-	*closeRetryFactory
-	kind string
-}
-
-func (f maintenanceFactory) GetAgentConfig(string) (agentconfig.Config, error) {
-	return agentconfig.Config{Type: f.kind}, nil
-}
-
 func TestOperationACP(t *testing.T) {
-	for _, tc := range []struct {
-		kind   string
-		remove bool
-	}{
-		{agentconfig.AgentTypeCodexACP, false},
-		{agentconfig.AgentTypeGenericACP, true},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		t.Run(fmt.Sprintf("delete=%t", remove), func(t *testing.T) {
 			dir := t.TempDir()
 			exe, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)
 			}
 			logPath := filepath.Join(dir, "methods")
-			ag, err := acpagent.New(acpagent.Config{Context: t.Context(), WorkingDir: dir, Command: []string{exe, "-test.run=^TestMaintenancePeer$"}, Environment: append(os.Environ(), "KNOWL_PEER_LOG="+logPath, "KNOWL_PEER_KIND="+tc.kind)})
+			ag, err := acpagent.New(acpagent.Config{
+				Context: t.Context(), WorkingDir: dir,
+				Command:     []string{exe, "-test.run=^TestMaintenancePeer$"},
+				Environment: append(os.Environ(), "KNOWL_PEER_LOG="+logPath, fmt.Sprintf("KNOWL_PEER_DELETE=%t", remove)),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			factory := maintenanceFactory{&closeRetryFactory{agent: ag}, tc.kind}
+			factory := &closeRetryFactory{agent: ag}
 			m, err := NewRuntimeMaintainer(factory, "custom-name", dir)
 			if err != nil {
 				t.Fatal(err)
@@ -66,8 +54,8 @@ func TestOperationACP(t *testing.T) {
 			}
 			want := []string{"initialize"}
 			for _, id := range []string{"1", "2"} {
-				want = append(want, fmt.Sprintf("new ephemeral=%t", !tc.remove), "session/prompt "+id, "session/close "+id)
-				if tc.remove {
+				want = append(want, "new ephemeral=true", "session/prompt "+id, "session/close "+id)
+				if remove {
 					want = append(want, "session/delete "+id)
 				}
 			}
@@ -113,7 +101,7 @@ func TestMaintenancePeer(t *testing.T) {
 		switch req.Method {
 		case "initialize":
 			caps := map[string]any{"close": map[string]any{}}
-			if os.Getenv("KNOWL_PEER_KIND") == agentconfig.AgentTypeGenericACP {
+			if os.Getenv("KNOWL_PEER_DELETE") == "true" {
 				caps["delete"] = map[string]any{}
 			}
 			result["protocolVersion"] = 1

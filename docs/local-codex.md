@@ -10,8 +10,9 @@ choose the wiki maintainer separately in the [agent guide](agents.md).
 ## Maintenance sessions
 
 Each worker reuses its provider process. Each maintenance operation starts a
-fresh session and keeps it for any output corrections. The Codex ACP preset
-requests an ephemeral thread so Codex skips writing a session rollout.
+fresh session and keeps it for any output corrections. Every ACP session
+receives `_meta.codex.ephemeral: true`. Codex uses this hint to skip writing
+a session rollout. Other agents can ignore it.
 When the operation ends, including cancellation, Knowl discards local session
 state and requests close and history deletion where the ACP agent advertises
 those capabilities. Cleanup failures are logged without retrying the operation.

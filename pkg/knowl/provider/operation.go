@@ -6,7 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/baldaworks/runtime/v2/agentconfig"
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/metalagman/go-adk-acpagent/v2"
 	"google.golang.org/adk/v2/runner"
@@ -38,19 +37,15 @@ func (m *RuntimeMaintainer) startOperation(ctx context.Context, rt *maintainerRu
 	if err != nil {
 		return nil, permanentProviderFailure(reasonProviderSetup)
 	}
-	req := &session.CreateRequest{AppName: maintainerAppName, UserID: maintainerUserID}
-	if factory, ok := m.factory.(interface {
-		GetAgentConfig(id string) (agentconfig.Config, error)
-	}); ok {
-		cfg, configErr := factory.GetAgentConfig(m.providerID)
-		if configErr != nil {
-			return nil, permanentProviderFailure(reasonProviderSetup)
-		}
-		if cfg.Type == agentconfig.AgentTypeCodexACP {
-			req.State = map[string]any{acpagent.SessionStateKey: map[string]any{"meta": map[string]any{"codex": map[string]any{"ephemeral": true}}}}
-		}
-	}
-	created, err := sessions.Create(ctx, req)
+	created, err := sessions.Create(ctx, &session.CreateRequest{
+		AppName: maintainerAppName,
+		UserID:  maintainerUserID,
+		State: map[string]any{
+			acpagent.SessionStateKey: map[string]any{
+				"meta": map[string]any{"codex": map[string]any{"ephemeral": true}},
+			},
+		},
+	})
 	if err != nil {
 		return nil, transientProviderFailure(reasonProviderSession)
 	}
