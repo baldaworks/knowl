@@ -10,7 +10,7 @@ import (
 	"google.golang.org/adk/v2/session"
 )
 
-func TestRuntimeCloseRetriesOnlyFailedResources(t *testing.T) {
+func TestRuntimeSoftFailsSessionCleanupAndRetriesProviderClose(t *testing.T) {
 	for _, deleteFailure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "provider", true: "session"}[deleteFailure], func(t *testing.T) {
 			failure := errors.New("close fixture")
@@ -29,7 +29,7 @@ func TestRuntimeCloseRetriesOnlyFailedResources(t *testing.T) {
 			if _, err = maintainer.Plan(t.Context(), testMaintenanceInput()); err != nil {
 				t.Fatal(err)
 			}
-			if err = maintainer.Close(); !errors.Is(err, failure) {
+			if err = maintainer.Close(); (deleteFailure && err != nil) || (!deleteFailure && !errors.Is(err, failure)) {
 				t.Fatalf("first close=%v", err)
 			}
 			agent.failure = nil
@@ -39,7 +39,7 @@ func TestRuntimeCloseRetriesOnlyFailedResources(t *testing.T) {
 			}
 			wantAgent, wantSession := 2, 1
 			if deleteFailure {
-				wantAgent, wantSession = 1, 2
+				wantAgent, wantSession = 1, 1
 			}
 			if agent.calls != wantAgent || sessions.calls != wantSession {
 				t.Fatalf("cleanup attempts provider%d/session%d want%d/%d", agent.calls, sessions.calls, wantAgent, wantSession)

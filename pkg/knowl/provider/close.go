@@ -1,14 +1,11 @@
 package provider
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
-	"time"
 
 	adkagent "google.golang.org/adk/v2/agent"
-	"google.golang.org/adk/v2/session"
 )
 
 // Close releases the provider agent. It is safe to call more than once.
@@ -42,25 +39,14 @@ func (maintainer *RuntimeMaintainer) Close() error {
 }
 
 func closeMaintainerRuntime(runtime *maintainerRuntime) error {
-	var failures []error
-	if runtime.sessions != nil && runtime.sessionID != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := runtime.sessions.Delete(ctx, &session.DeleteRequest{AppName: maintainerAppName, UserID: maintainerUserID, SessionID: runtime.sessionID})
-		cancel()
-		if err != nil {
-			failures = append(failures, fmt.Errorf("delete maintainer session: %w", err))
-		} else {
-			runtime.sessionID = ""
-		}
+	if runtime.closer == nil {
+		return nil
 	}
-	if runtime.closer != nil {
-		if err := runtime.closer.Close(); err != nil {
-			failures = append(failures, fmt.Errorf("close maintainer provider: %w", err))
-		} else {
-			runtime.closer = nil
-		}
+	if err := runtime.closer.Close(); err != nil {
+		return fmt.Errorf("close maintainer provider: %w", err)
 	}
-	return errors.Join(failures...)
+	runtime.closer = nil
+	return nil
 }
 
 // Failed setup retains any cleanup that failed, preventing another runtime build.

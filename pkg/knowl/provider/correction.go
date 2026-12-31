@@ -143,6 +143,15 @@ func (m *RuntimeMaintainer) runCorrectedPlan(ctx context.Context, envelope []byt
 		}
 		return report, err
 	}
+	op, err := m.startOperation(ctx, runtime)
+	if err != nil {
+		if ctxErr := correctionContextError(ctx); ctxErr != nil {
+			return report, ctxErr
+		}
+		return report, err
+	}
+	defer op.finish()
+	ctx = op.observe(ctx)
 	for turn := 0; turn <= limits.MaxCorrections; turn++ {
 		if err := correctionContextError(ctx); err != nil {
 			return report, err
@@ -157,7 +166,7 @@ func (m *RuntimeMaintainer) runCorrectedPlan(ctx context.Context, envelope []byt
 		if err := checkCorrectionRequest(ctx, request, m.RequestBudget().MaxBytes); err != nil {
 			return report, err
 		}
-		invalid, err := runCorrectionTurn(ctx, runtime, request, decode)
+		invalid, err := runCorrectionTurn(ctx, op, request, decode)
 		if err != nil {
 			return report, err
 		}
@@ -183,9 +192,9 @@ func (m *RuntimeMaintainer) runCorrectedPlan(ctx context.Context, envelope []byt
 	return report, app.ErrOutputCorrectionExhausted
 }
 
-func runCorrectionTurn(ctx context.Context, runtime *maintainerRuntime, request []byte, decode func(string) error) (bool, error) {
+func runCorrectionTurn(ctx context.Context, op *operationSession, request []byte, decode func(string) error) (bool, error) {
 	invalid, found := false, false
-	for event, runErr := range runtime.runner.Run(ctx, maintainerUserID, runtime.sessionID, genai.NewContentFromText(string(request), genai.RoleUser), adkagent.RunConfig{}) {
+	for event, runErr := range op.runner.Run(ctx, maintainerUserID, op.id, genai.NewContentFromText(string(request), genai.RoleUser), adkagent.RunConfig{}) {
 		if runErr != nil {
 			if err := correctionContextError(ctx); err != nil {
 				return false, err
