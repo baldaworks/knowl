@@ -138,8 +138,8 @@ func TestHostComposesDistinctRuntimeSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if factory.builds.Load() != 2 || factory.bindings.Load() != 2 {
-		t.Fatal("owner session binding not retained locally")
+	if factory.builds.Load() != 2 || factory.bindings.Load() != 4 {
+		t.Fatalf("expected two agents and four operation bindings, got %d and %d", factory.builds.Load(), factory.bindings.Load())
 	}
 	first.release()
 	second.release()

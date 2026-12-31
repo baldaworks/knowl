@@ -124,7 +124,7 @@ func TestRuntimeMaintainerEffectiveInstructionDeclaresSemanticMetadata(t *testin
 	}
 }
 
-func TestRuntimeMaintainerReusesSessionAcrossPlansAndDeletesOnClose(t *testing.T) {
+func TestRuntimeMaintainerIsolatesSessionsAcrossPlansAndDeletesImmediately(t *testing.T) {
 	planJSON := testSourcePlanJSON
 	service := &trackingSessionService{Service: session.InMemoryService()}
 	var remoteSessions atomic.Int32
@@ -143,24 +143,24 @@ func TestRuntimeMaintainerReusesSessionAcrossPlansAndDeletesOnClose(t *testing.T
 	if _, err := maintainer.Plan(context.Background(), testMaintenanceInput()); err != nil {
 		t.Fatalf("second Plan() error: %v", err)
 	}
-	if service.creates.Load() != 1 {
-		t.Fatalf("created sessions = %d, want one shared maintainer session", service.creates.Load())
+	if service.creates.Load() != 2 {
+		t.Fatalf("created sessions = %d, want two isolated maintainer sessions", service.creates.Load())
 	}
-	if remoteSessions.Load() != 1 {
-		t.Fatalf("remote sessions = %d, want one persisted provider binding", remoteSessions.Load())
+	if remoteSessions.Load() != 2 {
+		t.Fatalf("remote sessions = %d, want two independent provider bindings", remoteSessions.Load())
 	}
-	if service.deletes.Load() != 0 {
-		t.Fatalf("deleted sessions before Close = %d, want zero", service.deletes.Load())
+	if service.deletes.Load() != 2 {
+		t.Fatalf("deleted sessions before Close = %d, want two", service.deletes.Load())
 	}
 	if err := maintainer.Close(); err != nil {
 		t.Fatalf("Close() error: %v", err)
 	}
-	if service.deletes.Load() != 1 {
-		t.Fatalf("deleted sessions after Close = %d, want one", service.deletes.Load())
+	if service.deletes.Load() != 2 {
+		t.Fatalf("deleted sessions after Close = %d, want two", service.deletes.Load())
 	}
 }
 
-func TestRuntimeMaintainerPlansHierarchyThroughSharedBoundedSession(t *testing.T) {
+func TestRuntimeMaintainerPlansHierarchyInSeparateSession(t *testing.T) {
 	hierarchyInput, hierarchyPlan := testHierarchyInputAndPlan()
 	hierarchyJSON, err := json.Marshal(hierarchyPlan)
 	if err != nil {
@@ -188,7 +188,7 @@ func TestRuntimeMaintainerPlansHierarchyThroughSharedBoundedSession(t *testing.T
 	if !reflect.DeepEqual(got, hierarchyPlan) {
 		t.Fatalf("PlanHierarchy() = %#v, want %#v", got, hierarchyPlan)
 	}
-	if factory.builds != 1 || service.creates.Load() != 1 || remoteSessions.Load() != 1 {
+	if factory.builds != 1 || service.creates.Load() != 2 || remoteSessions.Load() != 2 {
 		t.Fatalf("shared runtime builds=%d sessions=%d remote=%d", factory.builds, service.creates.Load(), remoteSessions.Load())
 	}
 	if len(prompts) != 2 {

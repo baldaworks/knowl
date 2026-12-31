@@ -16,7 +16,6 @@ import (
 const (
 	maintainerAppName           = "knowl-maintainer"
 	maintainerUserID            = "knowl"
-	maintainerSessionID         = "maintainer"
 	defaultMaxOutputBytes       = 1024 * 1024
 	defaultMaxInputBytes        = 4 * 1024 * 1024
 	sourceMaintainerInstruction = `You maintain a Markdown knowledge workspace.
@@ -192,11 +191,9 @@ type runtimeMaintainerOptions struct {
 }
 
 type maintainerRuntime struct {
-	agent     adkagent.Agent
-	runner    *runner.Runner
-	sessions  session.Service
-	sessionID string
-	closer    io.Closer
+	agent   adkagent.Agent
+	wrapped adkagent.Agent
+	closer  io.Closer
 }
 
 func newRuntimeMaintainer(factory RuntimeFactory, providerID, workspace string, options runtimeMaintainerOptions) (*RuntimeMaintainer, error) {
@@ -281,11 +278,6 @@ func (maintainer *RuntimeMaintainer) ensureRuntime(ctx context.Context) (*mainta
 		maintainer.discardAgent(agent)
 		return nil, err
 	}
-	sessions := maintainer.newSession()
-	if sessions == nil {
-		maintainer.discardAgent(agent)
-		return nil, permanentProviderFailure(reasonProviderSetup)
-	}
 	wrapped, err := structuredagent.NewAgent(
 		&sourceRequestGuard{Agent: agent},
 		structuredagent.WithSystemInstruction(maintainerInstruction),
@@ -302,33 +294,17 @@ func (maintainer *RuntimeMaintainer) ensureRuntime(ctx context.Context) (*mainta
 		return nil, permanentProviderFailure(reasonProviderSetup)
 	}
 	wrapped = preserveSessionState(wrapped)
-	runtimeRunner, err := maintainer.newRunner(wrapped, sessions)
-	if err != nil {
-		maintainer.discardAgent(agent)
-		return nil, permanentProviderFailure(reasonProviderSetup)
-	}
-	if _, err := sessions.Create(ctx, &session.CreateRequest{
-		AppName:   maintainerAppName,
-		UserID:    maintainerUserID,
-		SessionID: maintainerSessionID,
-	}); err != nil {
-		maintainer.discardAgent(agent)
-		return nil, transientProviderFailure(reasonProviderSession)
-	}
 	if !stopSetupCancellation() || correctionContextError(ctx) != nil {
-		closer, _ := agent.(io.Closer)
-		maintainer.discardRuntime(&maintainerRuntime{closer: closer, sessions: sessions, sessionID: maintainerSessionID})
+		maintainer.discardAgent(agent)
 		return nil, correctionContextError(ctx)
 	}
 
 	setupComplete = true
 	closer, _ := agent.(io.Closer)
 	maintainer.runtime = &maintainerRuntime{
-		agent:     agent,
-		runner:    runtimeRunner,
-		sessions:  sessions,
-		sessionID: maintainerSessionID,
-		closer:    closer,
+		agent:   agent,
+		wrapped: wrapped,
+		closer:  closer,
 	}
 	return maintainer.runtime, nil
 }

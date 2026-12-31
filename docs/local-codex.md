@@ -7,6 +7,16 @@ For a complete source-to-wiki setup using Codex as the maintainer, start with
 the [local quickstart](local.md). This page configures Codex as a Knowl client;
 choose the wiki maintainer separately in the [agent guide](agents.md).
 
+## Maintenance sessions
+
+Each worker reuses its provider process. Each maintenance operation starts a
+fresh session and keeps it for any output corrections. The Codex ACP preset
+requests an ephemeral thread so Codex skips writing a session rollout.
+When the operation ends, including cancellation, Knowl discards local session
+state and requests close and history deletion where the ACP agent advertises
+those capabilities. Cleanup failures are logged without retrying the operation.
+Other providers may retain history if they cannot delete it.
+
 ## Install
 
 These instructions require the v0.10.4 npm release to be published. See the

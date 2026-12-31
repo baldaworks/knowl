@@ -68,8 +68,8 @@ func TestRuntimeCorrectionDeadlineIncludesSessionSetup(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("session setup ignored the total planning deadline")
 	}
-	if !errors.Is(err, app.ErrCorrectionDeadline) || len(prompts) != 0 || *report.Turns != 0 || !factory.closed.Load() || factory.buildContext.Err() == nil {
-		t.Fatalf("session setup bound/cleanup: %+v %v closed=%t", report, err, factory.closed.Load())
+	if !errors.Is(err, app.ErrCorrectionDeadline) || len(prompts) != 0 || *report.Turns != 0 || factory.closed.Load() || factory.buildContext.Err() != nil {
+		t.Fatalf("session setup deadline must preserve the worker agent: %+v %v closed=%t", report, err, factory.closed.Load())
 	}
 }
 

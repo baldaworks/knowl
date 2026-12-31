@@ -36,7 +36,9 @@ knowl:
   workers: 2
 ```
 
-Each worker owns an independent maintainer runtime and session. Two workers can
+Each worker owns an independent maintainer runtime. Its provider process is
+reused across operations. Each operation gets a fresh session, shared only
+with its own output corrections. Two workers can
 double the configured provider tree's process count, memory and inference cost.
 A provider tree can itself contain multiple processes. Concurrent operations
 may finish in a different order; this setting makes no throughput guarantee.
