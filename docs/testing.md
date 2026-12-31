@@ -492,7 +492,7 @@ two source calls or one source plus one hierarchy call, without automatic replan
 |---|---|---|
 | Supported config and no startup on rejection | Actual CLI decoder and native host preflight | REQ-WORK-CAPACITY/ISOLATION |
 | Two active owners; third remains unclaimed | Real SQLite scheduler, async and Drain, exact WorkAttempt counts | REQ-WORK-CAPACITY/CLAIMS |
-| Independent sessions and bounded runtimes | Actual ADK factory/state sentinels, repeated binding reuse and close counts | REQ-WORK-ISOLATION |
+| Independent sessions and bounded runtimes | Actual ADK factory/state sentinels, four distinct operation bindings across two reused workers and two provider closes | REQ-WORK-ISOLATION |
 | Shared entry points and truthful shutdown | Real background/hierarchy with pending Drain/lint; timeout retains live owners, later Stop joins/closes | REQ-WORK-LIFECYCLE/COMPATIBILITY |
 | Independent leases and recovery | Shared SQLite/PostgreSQL work contract; owner-specific renewal loss fixture | REQ-WORK-CLAIMS |
 | Canonical conflicts and projection order | Real app/workspace stale source/source and source/hierarchy plans; delayed projection; source-sync canceled gate and recovery | REQ-WORK-INTEGRITY |
